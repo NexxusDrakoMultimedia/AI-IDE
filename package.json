@@ -1,0 +1,14 @@
+{
+  "name": "claude-code-ide",
+  "version": "0.1.0",
+  "description": "A multi-session desktop-style IDE for Claude Code: session list, tabbed chats, prompt miner and shipped-repo panel.",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "demo": "DEMO=1 node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": { "node": ">=18" },
+  "license": "GPL-3.0"
+}

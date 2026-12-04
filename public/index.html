@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Claude Code IDE</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <div class="titlebar-text" id="windowTitle">Claude Code IDE</div>
+  </header>
+
+  <div class="machinebar">
+    <span class="machine"><span class="dot-green"></span><b id="machineName">Machine</b></span>
+    <span class="demo-badge" id="demoBadge" hidden>Demo mode</span>
+    <span class="spacer"></span>
+    <span class="clock" id="clock"></span>
+  </div>
+
+  <main class="ide">
+    <!-- Prompt Miner -->
+    <aside class="miner" id="miner">
+      <div class="miner-head">
+        <button class="icon-btn" id="minerCollapse" title="Hide the Prompt Miner">‹</button>
+        <b>Prompt Miner</b>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="minerRefresh" title="Refresh">↻</button>
+      </div>
+      <div class="miner-sub" id="minerSub"></div>
+      <div class="miner-body" id="minerBody"></div>
+    </aside>
+
+    <!-- Sessions list -->
+    <section class="sessions">
+      <div class="sessions-tabs">
+        <button class="stab" data-pane="files">🗀 Files</button>
+        <button class="stab active" data-pane="sessions">💬 Sessions</button>
+        <span class="spark">✳</span>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="newSession" title="New session (⌘N)">＋</button>
+      </div>
+      <label class="search">
+        <span>⌕</span>
+        <input id="search" placeholder="Search every session" autocomplete="off">
+        <kbd>⌘F</kbd>
+      </label>
+      <div class="session-list" id="sessionList"></div>
+      <div class="file-list" id="fileList" hidden></div>
+    </section>
+
+    <!-- Chat -->
+    <section class="chat">
+      <nav class="tabs" id="tabs"></nav>
+      <div class="chat-frame" id="chatFrame">
+        <div class="chat-head" id="chatHead"></div>
+        <div class="asked" id="asked" hidden></div>
+        <div class="transcript" id="transcript"></div>
+        <div class="empty" id="empty" hidden>
+          <div class="empty-mark">✳</div>
+          <p>Open a session on the left, or start a new one.</p>
+          <button class="btn-primary" id="emptyNew">New session</button>
+        </div>
+      </div>
+      <div class="context-row" id="contextRow">
+        <span class="ctx-icon">▮</span>
+        <div class="ctx-bar"><div class="ctx-fill" id="ctxFill"></div></div>
+        <span class="ctx-label" id="ctxLabel"></span>
+      </div>
+      <div class="composer">
+        <textarea id="input" rows="2" placeholder="Message Claude"></textarea>
+        <div class="composer-side">
+          <button class="send" id="send" title="Send (Return)">↑</button>
+          <button class="compact" id="compact" title="Compact the context">⊹ Compact</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right rail -->
+    <aside class="rail" id="rail"></aside>
+  </main>
+
+  <dialog id="newDialog">
+    <form method="dialog" id="newForm">
+      <h3>New session</h3>
+      <label>Title <input name="title" placeholder="New chat"></label>
+      <label>Folder <input name="cwd" placeholder="/path/to/repo (defaults to the server's folder)"></label>
+      <label>Icon <input name="icon" value="💬" maxlength="4"></label>
+      <label>First message <textarea name="text" rows="3" placeholder="What should Claude work on?"></textarea></label>
+      <label class="check"><input type="checkbox" name="pinned"> Pin to the top</label>
+      <p class="form-error" id="newError"></p>
+      <menu>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="btn-primary">Start</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <div class="ctxmenu" id="ctxmenu" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>
