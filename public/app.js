@@ -66,6 +66,7 @@ async function api(path, opts = {}) {
 
 /* ---------- grouping ---------- */
 function groupOf(s, now = Date.now()) {
+  if (s.archived) return 'archived';
   if (s.status === 'closed') return now - (s.closedAt || s.lastActivity) < ui.settings.closedHours * 3600e3 ? 'closed' : null;
   if (s.pinned) return 'pinned';
   if (s.needsApproval) return 'waiting';
@@ -81,9 +82,12 @@ const GROUPS = [
   ['stale', '⏸ Stale'],
   ['chats', 'Chats'],
   ['closed', '✓ Recently closed'],
+  ['archived', '🗄 Archived'],
 ];
 function matches(s) {
+  if (ui.tagFilter && !(s.tags || []).includes(ui.tagFilter)) return false;
   if (!ui.query) return true;
+  if ((s.tags || []).some((t) => t.toLowerCase().includes(ui.query.toLowerCase()))) return true;
   const q = ui.query.toLowerCase();
   if (s.title.toLowerCase().includes(q) || s.repo.toLowerCase().includes(q)) return true;
   return s.transcript.some((t) => (t.text || '').toLowerCase().includes(q));
@@ -100,6 +104,7 @@ function subline(s) {
 function renderList() {
   const now = Date.now();
   updateBadge();
+  renderTagBar();
   const all = [...ui.sessions.values()].filter(matches);
   const children = new Map();
   for (const s of all) if (s.parentId) (children.get(s.parentId) || children.set(s.parentId, []).get(s.parentId)).push(s);
@@ -117,7 +122,7 @@ function renderList() {
     const list = buckets[key];
     if (!list.length) continue;
     if (label) {
-      const c = ui.collapsed.has(key) && !ui.query;
+      const c = (key === 'archived' ? !ui.collapsed.has('archived-open') : ui.collapsed.has(key)) && !ui.query;
       html += `<div class="group-head ${c ? 'collapsed' : ''}" data-group="${key}"><span class="chev">⌄</span>${label} · ${list.length}</div>`;
       if (c) continue;
     }
@@ -135,7 +140,7 @@ function row(s, group, now) {
   const dot = s.status === 'ready' && group !== 'stale' ? 'ready' : s.status;
   return `<div class="row ${blink ? 'blink' : ''} ${sel}" data-id="${s.id}" title="${esc(s.title)}">
     <span class="sdot ${dot}"></span><span class="ico">${esc(s.icon)}</span>
-    <div class="meta"><div class="name">${highlight(s.title)}</div><div class="sub">${subline(s)}</div></div>
+    <div class="meta"><div class="name">${highlight(s.title)}${tagChips(s)}</div><div class="sub">${subline(s)}</div></div>
     <span class="age" data-since="${s.createdAt}">${dur(now - s.createdAt)}</span></div>`;
 }
 function childRow(s, now) {
@@ -165,6 +170,7 @@ function renderTabs() {
 function renderChat() {
   const s = ui.sessions.get(ui.active);
   $('empty').hidden = !!s;
+  afterRenderChat(s);
   if (!s) {
     $('chatHead').innerHTML = '';
     $('asked').hidden = true;
@@ -181,6 +187,7 @@ function renderChat() {
   $('chatHead').innerHTML = `
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
       ${s.capabilities ? `<button class="head-btn" id="capsBtn" title="Tools, MCP servers, slash commands and skills this chat can use">🧰 ${s.capabilities.tools.length} tools${s.capabilities.mcp.length ? ` · ${s.capabilities.mcp.length} MCP` : ''}</button>` : ''}
+      ${headExtras(s)}
       <button class="head-btn" id="schedBtn" title="Run a message in this chat on a schedule">${s.schedule && s.schedule.enabled ? `⏰ ${esc(scheduleLabel(s.schedule))}` : '⏰'}</button>
       ${working ? '<button class="stop-btn" id="stopBtn">Stop esc</button>' : ''}</div>
     <div class="chat-meta">${esc(s.repo)} · session ${num(s)}${s.model ? ' · ' + esc(s.model) : ''}${rememberedText(s)}</div>
@@ -203,6 +210,7 @@ function renderChat() {
   $('ctxFill').style.width = `${Math.max(pct, 1)}%`;
   $('ctxFill').className = `ctx-fill ${pct > 80 ? 'hot' : pct > 50 ? 'warn' : ''}`;
   $('ctxLabel').textContent = `Context ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)})`;
+  afterRenderChat(s);
   $('input').placeholder = working ? 'Claude is working. Type and press Return any time; it reads it next.' : `Message ${num(s)}: ${s.title}`;
 }
 function rememberedText(s) {
@@ -263,8 +271,10 @@ function item(t, i) {
   switch (t.kind) {
     case 'user': {
       const imgs = (t.images || []).map((im) => `<a href="/api/uploads/${esc(im.id)}" target="_blank" rel="noopener"><img src="/api/uploads/${esc(im.id)}" alt="Attached image"></a>`).join('');
-      return `<div class="t-user${t.steer ? ' steer' : ''}" id="t${i}">${imgs ? `<div class="t-imgs">${imgs}</div>` : ''}${md(t.text)}<div class="at">${t.steer ? `<span title="Sent while Claude was working; Claude reads it at its next step">${t.done ? 'read mid-turn' : 'sent mid-turn'} · </span>` : ''}${clock(t.at)}</div></div>`;
+      return `<div class="t-user${t.steer ? ' steer' : ''}" id="t${i}">${imgs ? `<div class="t-imgs">${imgs}</div>` : ''}${md(t.text)}<div class="at">${t.steer ? `<span title="Sent while Claude was working; Claude reads it at its next step">${t.done ? 'read mid-turn' : 'sent mid-turn'} · </span>` : ''}${clock(t.at)}${rewindButton(t)}</div></div>`;
     }
+    case 'agent':
+      return agentCard(t);
     case 'approval':
       return approvalCard(t);
     case 'assistant':
@@ -306,14 +316,14 @@ function approvalCard(t) {
   const plan = t.tool === 'ExitPlanMode';
   return `<div class="ap" data-ap="${esc(t.id)}">
     <div class="ap-kind">🔐 ${plan ? 'APPROVE THE PLAN?' : 'CLAUDE WANTS TO'}</div>
-    <div class="ap-title">${plan ? 'Start working on this plan' : esc(t.summary)}</div>
-    ${t.description && t.description !== t.summary ? `<div class="ap-sub">${esc(t.description)}</div>` : ''}
-    ${approvalDetailHtml(t.detail)}
+    <div class="ap-title">${plan ? 'Claude has a plan and is waiting before changing anything' : esc(t.summary)}</div>
+    ${!plan && t.description && t.description !== t.summary ? `<div class="ap-sub">${esc(t.description)}</div>` : ''}
+    ${plan && t.detail ? `<div class="ap-plan">${md(t.detail.text)}</div>` : approvalDetailHtml(t.detail)}
     <div class="ap-btns">
-      <button class="ap-yes" data-ap-act="allow" data-ap-id="${esc(t.id)}" ${busy}>${plan ? 'Approve' : 'Allow'}</button>
-      ${t.canAlways ? `<button class="ap-always" data-ap-act="always" data-ap-id="${esc(t.id)}" ${busy} title="${esc(t.alwaysText)}">Allow and remember<span>${esc(t.alwaysText)}</span></button>` : ''}
-      <button class="ap-no" data-ap-act="deny" data-ap-id="${esc(t.id)}" ${busy}>Deny</button>
-      <button class="ap-no ap-why" data-ap-act="deny-why" data-ap-id="${esc(t.id)}" ${busy}>Deny and say why…</button>
+      <button class="ap-yes" data-ap-act="allow" data-ap-id="${esc(t.id)}" ${busy} ${plan ? 'title="Claude asks before each edit"' : ''}>${plan ? 'Approve plan' : 'Allow'}</button>
+      ${t.canAlways ? `<button class="ap-always" data-ap-act="always" data-ap-id="${esc(t.id)}" ${busy} title="${esc(t.alwaysText)}">${plan ? 'Approve and accept edits' : 'Allow and remember'}<span>${esc(plan ? 'Claude edits files without asking for the rest of this chat' : t.alwaysText)}</span></button>` : ''}
+      <button class="ap-no" data-ap-act="deny" data-ap-id="${esc(t.id)}" ${busy}>${plan ? 'Keep planning' : 'Deny'}</button>
+      <button class="ap-no ap-why" data-ap-act="deny-why" data-ap-id="${esc(t.id)}" ${busy}>${plan ? 'Keep planning, with feedback…' : 'Deny and say why…'}</button>
     </div></div>`;
 }
 async function answerApproval(id, act) {
@@ -681,6 +691,8 @@ function paletteCommands() {
     { label: 'Open the terminal', hint: '⌃`', run: () => toggleTerminal(true) },
     { label: 'Save the message box as a prompt…', run: () => openPrompts({ text: $('input').value }) },
     { label: 'Manage saved prompts…', run: () => openPrompts() },
+    { label: 'Compare models…', hint: 'same message, 2–4 models', run: openCompareStart },
+    { label: 'Preview a dev server…', run: () => { const p = prompt('Port of the dev server', String(((ui.sessions.get(ui.active) || {}).previewPorts || [])[0] || '')); if (p) openPreview(p); } },
   ];
   if (canNotify() && Notification.permission === 'default') cmds.push({ label: 'Turn on desktop notifications', run: enableNotifications });
   if (ui.authEnabled) cmds.push({ label: 'Log out', run: logout });
@@ -692,6 +704,11 @@ function paletteCommands() {
       { label: s.status === 'closed' ? 'Reopen this chat' : 'Close this chat', run: () => api(`sessions/${s.id}/patch`, { body: { status: s.status === 'closed' ? 'ready' : 'closed' } }) },
       { label: 'Fork this chat', hint: 'new chat, same conversation', run: () => forkChat(s) },
       { label: 'Export this chat as Markdown', run: () => exportChat(s) },
+      { label: 'Find in this chat', hint: '⌘⇧F', run: openFind },
+      { label: 'Tag this chat…', run: () => editTags(s) },
+      { label: s.archived ? 'Unarchive this chat' : 'Archive this chat', run: () => api(`sessions/${s.id}/patch`, { body: { archived: !s.archived } }) },
+      ...(s.baseSnapshot ? [{ label: 'Review every change in this chat', run: () => openReview('base') }] : []),
+      ...(s.compare ? [{ label: 'Show the model comparison', run: () => openCompare(s.compare.group) }] : []),
       { label: 'Run this chat on a schedule…', run: () => openSchedule(s) },
       ...(s.capabilities ? [{ label: 'Show tools, MCP servers and commands', run: () => openCaps(s) }] : []),
       { label: 'Rename this chat…', run: () => { const t = prompt('Session title', s.title); if (t) api(`sessions/${s.id}/patch`, { body: { title: t } }); } },
@@ -931,10 +948,12 @@ function showMenu(x, y, s) {
     <button data-act="rename">Rename…</button>
     <button data-act="fork" title="A new chat that starts from this conversation; this one is left as it is">Fork</button>
     <button data-act="export">Export as Markdown</button>
+    <button data-act="tags">Tags…</button>
+    <button data-act="archive">${s.archived ? 'Unarchive' : 'Archive'}</button>
     <button data-act="${s.status === 'closed' ? 'reopen' : 'close'}">${s.status === 'closed' ? 'Reopen' : 'Close session'}</button>
     <button data-act="delete">Delete…</button>`;
   m.style.left = `${Math.min(x, innerWidth - 180)}px`;
-  m.style.top = `${Math.min(y, innerHeight - 240)}px`;
+  m.style.top = `${Math.min(y, innerHeight - 300)}px`;
   m.hidden = false;
   m.onclick = async (e) => {
     const act = e.target.dataset.act;
@@ -948,6 +967,8 @@ function showMenu(x, y, s) {
       }
       if (act === 'fork') await forkChat(s);
       if (act === 'export') exportChat(s);
+      if (act === 'tags') await editTags(s);
+      if (act === 'archive') await api(`sessions/${s.id}/patch`, { body: { archived: !s.archived } });
       if (act === 'close') await api(`sessions/${s.id}/patch`, { body: { status: 'closed' } });
       if (act === 'reopen') await api(`sessions/${s.id}/patch`, { body: { status: 'ready' } });
       if (act === 'delete' && confirm(`Delete “${s.title}” and its transcript? This cannot be undone.`)) await api(`sessions/${s.id}`, { method: 'DELETE' });
@@ -963,7 +984,8 @@ function bind() {
     const g = e.target.closest('.group-head');
     if (g) {
       const k = g.dataset.group;
-      ui.collapsed.has(k) ? ui.collapsed.delete(k) : ui.collapsed.add(k);
+      const ck = k === 'archived' ? 'archived-open' : k;
+      ui.collapsed.has(ck) ? ui.collapsed.delete(ck) : ui.collapsed.add(ck);
       localStorage.setItem('collapsed', JSON.stringify([...ui.collapsed]));
       return renderList();
     }
@@ -1228,7 +1250,7 @@ function bind() {
     }
     if (!$('palette').hidden) return; // the palette has its own keys
     if (document.querySelector('dialog[open]')) return; // Esc closes the dialog, nothing else
-    if (mod && e.key.toLowerCase() === 'f') {
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       $('search').focus();
       $('search').select();
@@ -1266,7 +1288,10 @@ function connect() {
       flushQueue(s);
       refreshRepos();
       refreshWorktree(s);
+      if (s.id === ui.active) reloadPreview();
+      if ($('compareDialog').open && s.compare && s.compare.group === ui.compareGroup) openCompare(ui.compareGroup);
     }
+    if ($('compareDialog').open && s.compare) renderCompare();
     // Rebuilding the transcript loses in-flight clicks, so only do it for the chat on screen.
     renderList();
     renderTabs();
@@ -1295,6 +1320,14 @@ function connect() {
     if ($('promptsDialog').open) renderPrompts();
   });
   es.addEventListener('term', (e) => termEvent(JSON.parse(e.data)));
+  es.addEventListener('budget', (e) => {
+    const d = JSON.parse(e.data);
+    const msg = `Today’s estimated spend (${usd(d.spent)}) passed your daily budget of ${usd(d.budget)}.${ui.settings.dailyBudgetStop ? ' New turns are paused until tomorrow or until you raise the budget.' : ''}`;
+    toast(msg);
+    try {
+      if (canNotify() && Notification.permission === 'granted') new Notification('Daily budget reached', { body: msg });
+    } catch {}
+  });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();

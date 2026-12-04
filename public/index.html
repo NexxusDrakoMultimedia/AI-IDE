@@ -55,6 +55,7 @@
         <input id="search" placeholder="Search every session" autocomplete="off">
         <kbd>⌘F</kbd>
       </label>
+      <div class="tag-bar" id="tagBar" hidden></div>
       <div class="session-list" id="sessionList"></div>
       <div class="file-list" id="fileList" hidden></div>
     </section>
@@ -64,13 +65,21 @@
       <nav class="tabs" id="tabs"></nav>
       <div class="chat-frame" id="chatFrame">
         <div class="chat-head" id="chatHead"></div>
+        <div class="find-bar" id="findBar" hidden><span>⌕</span><input id="findInput" placeholder="Find in this chat" autocomplete="off" spellcheck="false"><span class="muted" id="findCount"></span>
+          <button class="icon-btn" id="findPrev" title="Previous (Shift+Return)">↑</button><button class="icon-btn" id="findNext" title="Next (Return)">↓</button><button class="icon-btn" id="findClose" title="Close (Esc)">✕</button></div>
         <div class="asked" id="asked" hidden></div>
+        <div class="todos" id="todos" hidden></div>
         <div class="transcript" id="transcript"></div>
         <div class="empty" id="empty" hidden>
           <div class="empty-mark">✳</div>
           <p>Open a session on the left, or start a new one.</p>
           <button class="btn-primary" id="emptyNew">New session</button>
         </div>
+      </div>
+      <div class="preview" id="preview" hidden>
+        <div class="term-head"><b>Preview</b><select id="pvPort"></select><span class="spacer"></span>
+          <button class="icon-btn" id="pvReload" title="Reload (also after each turn)">↻</button><button class="icon-btn" id="pvWide" title="Make it bigger">⤢</button><a class="icon-btn" id="pvOpen" target="_blank" rel="noopener" title="Open in a new tab">↗</a><button class="icon-btn" id="pvClose" title="Close the preview">✕</button></div>
+        <iframe id="pvFrame" title="Dev server preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
       </div>
       <div class="term" id="term" hidden>
         <div class="term-head"><b>Terminal</b><span class="term-cwd" id="termCwd"></span><span class="spacer"></span>
@@ -84,6 +93,7 @@
         <span class="ctx-label" id="ctxLabel"></span>
         <button class="chip term-toggle" id="termToggle" title="Terminal (Ctrl+`)">❯_ Terminal</button>
       </div>
+      <div class="cbar" id="cbar" hidden></div>
       <div class="composer">
         <div class="composer-main">
           <div class="attach" id="attach" hidden></div>
@@ -205,6 +215,41 @@
     </form>
   </dialog>
 
+  <dialog id="rewindDialog">
+    <div class="dlg-head"><h3>Rewind to before this message?</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <blockquote class="rw-quote" id="rewindQuote"></blockquote>
+    <p class="muted" id="rewindInfo"></p>
+    <p class="form-error" id="rewindError"></p>
+    <menu class="rw-btns">
+      <button type="button" class="btn-primary" id="rewindBoth">Rewind the chat and the files</button>
+      <button type="button" id="rewindConv">Rewind the chat only</button>
+      <button type="button" id="rewindFiles">Rewind the files only</button>
+      <span class="spacer"></span><button type="button" data-close-dialog>Cancel</button>
+    </menu>
+  </dialog>
+
+  <dialog id="reviewDialog" class="wide review-dlg">
+    <div class="dlg-head"><h3>Review changes</h3><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="rv-head" id="reviewHead"></div>
+    <div class="rv-body" id="reviewBody"></div>
+  </dialog>
+
+  <dialog id="compareStartDialog">
+    <div class="dlg-head"><h3>Compare models</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">Sends the same message to 2–4 new chats, each with a different model in its own git worktree, so you can compare what each one changed, how long it took and what it cost.</p>
+    <label>Message <textarea id="cmpText" rows="4" placeholder="What should each model do?"></textarea></label>
+    <label>Repository folder <input id="cmpCwd" placeholder="/path/to/repo"></label>
+    <div class="cmp-models" id="cmpModels"></div>
+    <p class="form-error" id="cmpError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="cmpGo">Start</button></menu>
+  </dialog>
+
+  <dialog id="compareDialog" class="wide">
+    <div class="dlg-head"><h3>Model comparison</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="cmp-msg" id="compareMsg"></p>
+    <div id="compareBody"></div>
+  </dialog>
+
   <section class="settings" id="settings" hidden aria-label="Settings">
     <nav class="set-nav">
       <div class="set-nav-head"><b>Settings</b><button class="icon-btn" id="closeSettings" title="Close (Esc)">✕</button></div>
@@ -226,6 +271,7 @@
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
   <script src="features.js"></script>
+  <script src="features2.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

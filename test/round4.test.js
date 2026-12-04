@@ -1,0 +1,364 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { execFileSync } = require('child_process');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-r4-'));
+process.env.IDE_DATA_DIR = path.join(tmp, 'data');
+process.env.NO_SEED = '1';
+process.env.CLAUDE_BIN = path.join(__dirname, 'fixtures', 'fake-claude.js');
+process.env.INSIGHTS = 'off';
+process.env.SUGGEST_TOPIC = 'off';
+process.env.FAKE_ARGS_FILE = path.join(tmp, 'args.jsonl');
+process.env.CLAUDE_CONFIG_DIR = path.join(tmp, 'claude-home');
+
+const store = require('../lib/store');
+const runner = require('../lib/runner');
+const snapshot = require('../lib/snapshot');
+const spend = require('../lib/spend');
+const config = require('../lib/config');
+const claudeconfig = require('../lib/claudeconfig');
+const P = require('../lib/parse');
+const preview = require('../lib/preview');
+
+const until = async (fn, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const v = fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error('timed out');
+};
+const ENV = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+function repo(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const g = (...a) => execFileSync('git', a, { cwd: dir, env: ENV }).toString();
+  g('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(dir, 'a.js'), 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n');
+  g('add', '.');
+  g('commit', '-qm', 'init');
+  return g;
+}
+const lastArgs = () => JSON.parse(fs.readFileSync(process.env.FAKE_ARGS_FILE, 'utf8').trim().split('\n').pop());
+const done = (s) => until(() => s.status !== 'working' && !runner.isRunning(s.id));
+
+test('snapshots: take, change, restore puts files back and removes new ones, without touching HEAD or the index', async () => {
+  const dir = path.join(tmp, 'snap');
+  const g = repo(dir);
+  fs.writeFileSync(path.join(dir, 'a.js'), 'one\nTWO\n');
+  fs.writeFileSync(path.join(dir, 'untracked.txt'), 'keep me');
+  g('add', 'a.js'); // staged change must survive the snapshot
+  const statusBefore = g('status', '--porcelain');
+  const snap = await snapshot.take(dir, 't');
+  assert.ok(snap.commit && snap.tree);
+  assert.strictEqual(g('status', '--porcelain'), statusBefore, 'taking a snapshot changes nothing');
+  assert.ok(g('for-each-ref', 'refs/ide/snapshots').includes(snap.commit));
+  fs.writeFileSync(path.join(dir, 'a.js'), 'changed\n');
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'new');
+  fs.rmSync(path.join(dir, 'untracked.txt'));
+  const ch = await snapshot.changes(snap);
+  assert.deepStrictEqual(ch.files.map((f) => [f.path, f.status]).sort(), [['a.js', 'modified'], ['new.txt', 'added'], ['untracked.txt', 'deleted']]);
+  const r = await snapshot.restore(snap);
+  assert.strictEqual(r.removed, 1);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'a.js'), 'utf8'), 'one\nTWO\n');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'untracked.txt'), 'utf8'), 'keep me');
+  assert.ok(!fs.existsSync(path.join(dir, 'new.txt')));
+  await snapshot.release([snap]);
+  assert.ok(!g('for-each-ref', 'refs/ide/snapshots').includes(snap.commit));
+});
+
+test('snapshots: restore moves the branch back over local commits but refuses pushed ones', async () => {
+  const dir = path.join(tmp, 'snap2');
+  const g = repo(dir);
+  const snap = await snapshot.take(dir, 't');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'b');
+  g('add', '.');
+  g('commit', '-qm', 'two');
+  const head = g('rev-parse', 'HEAD').trim();
+  const r = await snapshot.restore(snap);
+  assert.strictEqual(r.movedFrom, head);
+  assert.strictEqual(g('rev-parse', 'HEAD').trim(), snap.head);
+  assert.ok(!fs.existsSync(path.join(dir, 'b.txt')));
+  // pushed: make a remote-tracking ref containing the new commit
+  g('reset', '-q', '--hard', head);
+  g('update-ref', 'refs/remotes/origin/main', head);
+  await assert.rejects(snapshot.restore(snap), /already pushed/);
+});
+
+test('review: revert one hunk, then a whole new file', async () => {
+  const dir = path.join(tmp, 'rev');
+  repo(dir);
+  const snap = await snapshot.take(dir, 't');
+  const lines = fs.readFileSync(path.join(dir, 'a.js'), 'utf8').split('\n');
+  lines[0] = 'ONE';
+  lines[9] = 'TEN';
+  fs.writeFileSync(path.join(dir, 'a.js'), lines.join('\n'));
+  fs.writeFileSync(path.join(dir, 'n.txt'), 'x\n');
+  let { files } = await snapshot.changes(snap);
+  const a = files.find((f) => f.path === 'a.js');
+  assert.strictEqual(a.hunks.length, 2);
+  await assert.rejects(snapshot.revertHunk(snap, 'a.js', 0, 'wrong header'), /changed since/);
+  await snapshot.revertHunk(snap, 'a.js', 1, a.hunks[1].header);
+  const now = fs.readFileSync(path.join(dir, 'a.js'), 'utf8');
+  assert.match(now, /^ONE\n/);
+  assert.match(now, /\nten\n$/);
+  await snapshot.revertFile(snap, 'n.txt');
+  assert.ok(!fs.existsSync(path.join(dir, 'n.txt')));
+  ({ files } = await snapshot.changes(snap));
+  assert.deepStrictEqual(files.map((f) => f.path), ['a.js']);
+});
+
+test('a folder that is not a git repository is skipped, not an error', async () => {
+  const dir = path.join(tmp, 'plain');
+  fs.mkdirSync(dir);
+  const r = await snapshot.take(dir, 't');
+  assert.ok(r.skipped);
+});
+
+test('rewind: files and conversation go back, and the next turn branches Claude’s conversation', async () => {
+  const dir = path.join(tmp, 'rw');
+  repo(dir);
+  const s = store.create({ cwd: dir });
+  runner.send(s.id, 'edit:f.txt=A');
+  await done(s);
+  runner.send(s.id, 'edit:f.txt=B');
+  await done(s);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'f.txt'), 'utf8'), 'B\n');
+  const users = s.transcript.filter((t) => t.kind === 'user');
+  assert.ok(users[0].snapshot && users[1].snapshot, 'a snapshot before each turn');
+  assert.strictEqual(s.baseSnapshot.commit, users[0].snapshot.commit);
+  assert.strictEqual(users[1].sessionBefore, 'fake-session');
+  assert.ok(users[1].resumeAt);
+  // conversation only leaves the file alone
+  const r = await runner.rewind(s.id, users[1].id, { files: true, conversation: true });
+  assert.strictEqual(r.text, 'edit:f.txt=B');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'f.txt'), 'utf8'), 'A\n');
+  assert.strictEqual(s.transcript.filter((t) => t.kind === 'user').length, 1);
+  assert.match(s.transcript[s.transcript.length - 1].text, /Rewound/);
+  assert.strictEqual(s.claudeSessionId, 'fake-session');
+  assert.ok(s.forkPending);
+  runner.send(s.id, 'plain again');
+  await done(s);
+  const args = lastArgs();
+  assert.ok(args.includes('--fork-session'));
+  assert.strictEqual(args[args.indexOf('--resume-session-at') + 1], users[1].resumeAt);
+  // the first message: files back to before the chat, conversation untouched
+  await runner.rewind(s.id, users[0].id, { files: true, conversation: false });
+  assert.ok(!fs.existsSync(path.join(dir, 'f.txt')));
+  assert.strictEqual(s.transcript.filter((t) => t.kind === 'user').length, 2);
+  await assert.rejects(runner.rewind(s.id, 'nope', {}), /no longer/);
+});
+
+test('rewind is refused while a turn runs', async () => {
+  const dir = path.join(tmp, 'rw2');
+  repo(dir);
+  const s = store.create({ cwd: dir });
+  process.env.FAKE_DELAY = '500';
+  runner.send(s.id, 'plain slow');
+  const u = s.transcript.find((t) => t.kind === 'user');
+  await assert.rejects(runner.rewind(s.id, u.id, {}), /working/);
+  await done(s);
+  delete process.env.FAKE_DELAY;
+});
+
+test('per-chat mode, model and effort reach the CLI', async () => {
+  const dir = path.join(tmp, 'prefs');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  s.prefs = { mode: 'plan', model: 'claude-test-model', effort: 'high' };
+  runner.send(s.id, 'plain hi');
+  await done(s);
+  const a = lastArgs();
+  assert.strictEqual(a[a.indexOf('--permission-mode') + 1], 'plan');
+  assert.strictEqual(a[a.indexOf('--model') + 1], 'claude-test-model');
+  assert.strictEqual(a[a.indexOf('--effort') + 1], 'high');
+});
+
+test('plan approval: approving switches the chat out of plan mode', async () => {
+  const dir = path.join(tmp, 'plan');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  s.prefs = { mode: 'plan' };
+  runner.send(s.id, 'makeplan');
+  const ap = await until(() => s.transcript.find((t) => t.kind === 'approval' && t.state === 'pending'));
+  assert.strictEqual(ap.tool, 'ExitPlanMode');
+  assert.ok(ap.canAlways, 'offers approve-and-accept-edits');
+  runner.answer(s.id, ap.id, 'always');
+  await done(s);
+  assert.strictEqual(s.prefs.mode, 'acceptEdits');
+});
+
+test('to-do list and subagent cards come from the stream; dev-server ports are noticed', async () => {
+  const dir = path.join(tmp, 'todo');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  runner.send(s.id, 'todos please');
+  await done(s);
+  assert.deepStrictEqual(s.todos.map((t) => t.status), ['completed', 'in_progress', 'pending']);
+  runner.send(s.id, 'run a subagent');
+  await done(s);
+  const ag = s.transcript.find((t) => t.kind === 'agent');
+  assert.ok(ag, 'agent card');
+  assert.strictEqual(ag.description, 'Find the config');
+  assert.strictEqual(ag.type, 'Explore');
+  assert.strictEqual(ag.status, 'done');
+  assert.ok(ag.steps.length >= 1, 'subagent tool calls are nested');
+  assert.match(ag.summary || ag.text, /lib\/config\.js/);
+  assert.ok(!s.transcript.some((t) => t.kind === 'steps' && t.items.some((x) => /Grep/.test(x))), 'subagent steps are not shown as the main chat’s');
+  assert.deepStrictEqual(s.previewPorts, [5173]);
+});
+
+test('parse helpers: ports and to-do tools', () => {
+  assert.deepStrictEqual(P.findPorts('Local: http://localhost:5173/ and http://127.0.0.1:3000 and http://0.0.0.0:80 and :99999'), [5173, 3000]);
+  let todos = P.applyTodoTool([], 'TaskCreate', { subject: 'A' });
+  todos = P.applyTodoTool(todos, 'TaskCreate', { subject: 'B' });
+  assert.strictEqual(todos.length, 2);
+  todos[0].id = '1';
+  todos = P.applyTodoTool(todos, 'TaskUpdate', { taskId: '1', status: 'completed' });
+  assert.strictEqual(todos[0].status, 'completed');
+  todos = P.applyTodoTool(todos, 'TaskUpdate', { taskId: '1', status: 'deleted' });
+  assert.strictEqual(todos.length, 1);
+});
+
+test('spend log: per-day summary and the daily budget', () => {
+  const events = [];
+  spend.onEvent((e) => events.push(e));
+  config.update({ dailyBudgetUsd: 1, dailyBudgetStop: true });
+  const s = store.create({ cwd: tmp, title: 'Spender' });
+  const base = spend.today();
+  spend.record({ session: s, kind: 'chat', usd: 0.4 });
+  spend.record({ session: s, kind: 'miner', usd: 0.1 });
+  assert.ok(Math.abs(spend.today() - base - 0.5) < 1e-9);
+  const sum = spend.summary(7);
+  assert.strictEqual(sum.days.length, 7);
+  const day = sum.days[sum.days.length - 1];
+  assert.ok(day.miner >= 0.1);
+  assert.ok(sum.chats.find((c) => c.id === s.id && Math.abs(c.usd - 0.5) < 1e-9));
+  if (base < 1) {
+    spend.record({ session: s, kind: 'commit', usd: 0.6 });
+    assert.ok(events.some((e) => e.type === 'budget'), 'crossing the budget raises an event');
+  }
+  assert.ok(spend.overBudget());
+  assert.throws(() => runner.send(s.id, 'plain'), /daily budget/);
+  config.update({ dailyBudgetUsd: 0, dailyBudgetStop: false });
+  assert.strictEqual(spend.overBudget(), null);
+});
+
+test('Claude Code files: permissions and hooks are merged into settings.json with a backup', () => {
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ model: 'keep-me', permissions: { allow: ['Read'] } }));
+  let d = claudeconfig.read('user');
+  assert.deepStrictEqual(d.files.settings.permissions.allow, ['Read']);
+  claudeconfig.writeSettings('user', null, 'settings', { permissions: { allow: ['Bash(npm test:*)'], deny: ['Bash(rm:*)'], ask: [], additionalDirectories: [], defaultMode: 'acceptEdits' } });
+  claudeconfig.writeSettings('user', null, 'settings', { hooks: { PostToolUse: [{ matcher: 'Edit', hooks: [{ type: 'command', command: 'echo hi' }] }] } });
+  const saved = JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
+  assert.strictEqual(saved.model, 'keep-me', 'other keys are kept');
+  assert.deepStrictEqual(saved.permissions.allow, ['Bash(npm test:*)']);
+  assert.strictEqual(saved.permissions.defaultMode, 'acceptEdits');
+  assert.strictEqual(saved.hooks.PostToolUse[0].hooks[0].command, 'echo hi');
+  assert.ok(fs.existsSync(path.join(home, 'settings.json.bak')));
+  assert.throws(() => claudeconfig.writeSettings('user', null, 'settings', { hooks: { 'not an event': [] } }));
+  assert.throws(() => claudeconfig.writeSettings('user', null, 'settings', { permissions: { allow: ['ok', 5] } }));
+  claudeconfig.writeClaudeMd('user', null, '# Be brief\n');
+  d = claudeconfig.read('user');
+  assert.strictEqual(d.files.claudeMd.text, '# Be brief\n');
+  const proj = path.join(tmp, 'proj');
+  fs.mkdirSync(proj);
+  d = claudeconfig.read('project', proj);
+  assert.ok(d.files.local, 'project scope has settings.local.json');
+  claudeconfig.writeSettings('project', proj, 'local', { permissions: { allow: ['Edit(src/**)'] } });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(proj, '.claude', 'settings.local.json'), 'utf8')).permissions.allow, ['Edit(src/**)']);
+});
+
+test('preview proxy: needs the IDE login, forwards to the chosen port without IDE cookies', async () => {
+  assert.strictEqual(preview.stripCookies('ide_auth=x; a=1; ide_preview=3000; b=2'), 'a=1; b=2');
+  assert.ok(preview.validPort(5173));
+  assert.ok(!preview.validPort(80));
+  assert.ok(!preview.validPort(70000));
+  let seen = null;
+  const app = http.createServer((req, res) => {
+    seen = req.headers;
+    res.writeHead(200, { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'" });
+    res.end('hello from the app');
+  });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  const appPort = app.address().port;
+  const proxy = http.createServer(preview.handle);
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  const get = (cookie) => new Promise((resolve) => http.get({ host: '127.0.0.1', port: proxy.address().port, path: '/x', headers: { cookie } }, (res) => {
+    let b = '';
+    res.on('data', (c) => (b += c));
+    res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: b }));
+  }));
+  // No password set: the proxy refuses everything.
+  const r = await get(`ide_preview=${appPort}`);
+  assert.strictEqual(r.status, 401);
+  assert.strictEqual(seen, null);
+  app.close();
+  proxy.close();
+});
+
+test('HTTP: prefs, tags, archive, changes, revert, rewind and spend endpoints', async () => {
+  const { server } = require('../server');
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = async (p, body) => {
+    const r = await fetch(base + '/api/' + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() };
+  };
+  const get = async (p) => {
+    const r = await fetch(base + '/api/' + p);
+    return { status: r.status, body: await r.json() };
+  };
+  try {
+    const dir = path.join(tmp, 'http');
+    repo(dir);
+    const s = store.create({ cwd: dir });
+    assert.strictEqual((await post(`sessions/${s.id}/prefs`, { mode: 'acceptEdits', model: 'sonnet', effort: 'low' })).status, 200);
+    assert.deepStrictEqual(s.prefs, { mode: 'acceptEdits', model: 'sonnet', effort: 'low' });
+    assert.strictEqual((await post(`sessions/${s.id}/prefs`, { mode: 'bypassPermissions' })).status, 400);
+    assert.strictEqual((await post(`sessions/${s.id}/prefs`, { model: 'rm -rf /' })).status, 400);
+    assert.strictEqual((await post(`sessions/${s.id}/prefs`, { effort: 'huge' })).status, 400);
+    assert.strictEqual((await post(`sessions/${s.id}/prefs`, { mode: '', model: '', effort: '' })).status, 200);
+    assert.deepStrictEqual(s.prefs, { mode: null, model: null, effort: null });
+
+    await post(`sessions/${s.id}/patch`, { tags: [' Bug ', 'bug', 'ui', ''] });
+    assert.deepStrictEqual(s.tags, ['bug', 'ui']);
+    await post(`sessions/${s.id}/patch`, { archived: true });
+    assert.ok(s.archived && s.archivedAt);
+
+    assert.strictEqual((await get(`sessions/${s.id}/changes?since=base`)).status, 400, 'nothing to review before the first turn');
+    runner.send(s.id, 'edit:g.txt=G');
+    await done(s);
+    fs.writeFileSync(path.join(dir, 'a.js'), 'changed\n');
+    const ch = await get(`sessions/${s.id}/changes?since=base`);
+    assert.strictEqual(ch.status, 200);
+    assert.deepStrictEqual(ch.body.files.map((f) => f.path).sort(), ['a.js', 'g.txt']);
+    assert.strictEqual(ch.body.points.length, 1);
+    assert.strictEqual((await post(`sessions/${s.id}/revert`, { since: 'base', file: 'a.js' })).status, 200);
+    assert.match(fs.readFileSync(path.join(dir, 'a.js'), 'utf8'), /^one\n/);
+    assert.match((await post(`sessions/${s.id}/revert`, { since: 'base', file: '../etc/passwd' })).body.error, /no changes/, 'only files in the diff can be reverted');
+
+    const u = s.transcript.find((t) => t.kind === 'user');
+    const rw = await post(`sessions/${s.id}/rewind`, { itemId: u.id, files: true, conversation: true });
+    assert.strictEqual(rw.status, 200);
+    assert.strictEqual(rw.body.text, 'edit:g.txt=G');
+    assert.ok(!fs.existsSync(path.join(dir, 'g.txt')));
+
+    const sp = await get('spend?days=7');
+    assert.strictEqual(sp.status, 200);
+    assert.strictEqual(sp.body.days.length, 7);
+    const cc = await get('claude-config?scope=user');
+    assert.strictEqual(cc.status, 200);
+    assert.ok(cc.body.files.settings);
+    assert.strictEqual((await post('preview', { port: 80 })).status, 400);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

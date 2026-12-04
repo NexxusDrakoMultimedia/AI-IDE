@@ -29,6 +29,7 @@
       toast(e.message);
       return closeSettings();
     }
+    S.remount = S.group === 'account' ? 'spend' : S.group;
     renderSettings();
     if (S.group === 'account') loadAccount();
     $('setSearch').focus();
@@ -50,7 +51,7 @@
     $('setGroups').innerHTML = S.data.groups
       .map((g) => {
         const n = S.query ? counts[g.id] || 0 : null;
-        const dim = S.query && !n && g.id !== 'account' ? 'dim' : '';
+        const dim = S.query && !n && !['account', 'ccfiles'].includes(g.id) ? 'dim' : '';
         return `<button class="set-group ${g.id === S.group && !S.query ? 'active' : ''} ${dim}" data-group="${g.id}"><span>${g.icon}</span>${esc(g.label)}${n ? `<i>${n}</i>` : ''}</button>`;
       })
       .join('');
@@ -64,7 +65,8 @@
     } else {
       const g = S.data.groups.find((x) => x.id === S.group);
       html += `<h2>${g.icon} ${esc(g.label)}</h2>${intro(S.group)}`;
-      if (S.group === 'account') html += accountHtml();
+      if (S.group === 'account') html += accountHtml() + '<div data-mount="spend"></div>';
+      if (S.group === 'ccfiles') html += '<div data-mount="ccfiles"></div>';
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
       if (S.group === 'server') html += dataActionsHtml();
     }
@@ -74,6 +76,7 @@
       ? { key: a.dataset.key, type: a.type, value: a.value, radio: a.type === 'radio' ? a.value : null, start: a.selectionStart, end: a.selectionEnd }
       : null;
     $('setMain').innerHTML = html;
+    mountPanels();
     if (keep) {
       const el = keep.radio !== null
         ? $('setMain').querySelector(`input[data-key="${keep.key}"][value="${CSS.escape(keep.radio)}"]`)
@@ -84,6 +87,23 @@
         if (keep.type === 'text' && keep.start !== null) el.setSelectionRange(keep.start, keep.end);
       }
     }
+  }
+
+  // Panels that keep their own state (drafts, open selects) across rebuilds of the page.
+  const panels = {};
+  function mountPanels() {
+    for (const slot of $('setMain').querySelectorAll('[data-mount]')) {
+      const k = slot.dataset.mount;
+      let el = panels[k];
+      const fresh = !el;
+      if (fresh) {
+        el = panels[k] = document.createElement('div');
+        if (k === 'ccfiles') bindCcFiles(el);
+      }
+      slot.replaceWith(el);
+      if (fresh || S.remount === k) (k === 'ccfiles' ? renderCcFiles : renderSpend)(el);
+    }
+    S.remount = null;
   }
 
   // Chats that run on a schedule, with a link to each.
@@ -101,6 +121,7 @@
     return (
       {
         claude: '<p class="set-intro">How the IDE runs Claude Code for every chat. Changes apply to the next message you send.</p>',
+        ccfiles: '<p class="set-intro">Claude Code’s own files: CLAUDE.md, permission rules, hooks and MCP servers. The CLI reads the same files.</p>',
         account: '<p class="set-intro">Which account your chats use and what they have cost so far. Amounts are Claude Code’s estimates, not charges.</p>',
         miner: '<p class="set-intro">The insight cards in the left column. Each summary is one Claude call.</p>',
         suggest: '<p class="set-intro">Cards Claude offers inside a chat. Each kind can be turned off.</p>',
@@ -275,6 +296,7 @@
     if (!b) return;
     S.group = b.dataset.group;
     $('setSearch').value = S.query = '';
+    S.remount = S.group === 'account' ? 'spend' : S.group;
     renderSettings();
     if (S.group === 'account') loadAccount();
   });

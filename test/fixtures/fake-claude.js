@@ -35,6 +35,32 @@ function next() {
   if (turns === 1) out({ type: 'system', subtype: 'init', session_id: SID, model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: [{ name: 'docs', status: 'connected' }], slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
   if (process.env.FAKE_USAGE) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1900000000 } });
   const text = textOf(c);
+  if (process.env.FAKE_ARGS_FILE) require('fs').appendFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(process.argv.slice(2)) + '\n');
+  // "edit:NAME=TEXT" writes a file in the folder and replies, so snapshots have something to rewind.
+  const edit = /edit:(\S+?)=(\S+)/.exec(text);
+  if (edit) {
+    require('fs').writeFileSync(require('path').join(process.cwd(), edit[1]), edit[2] + '\n');
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tw' + turns, name: 'Write', input: { file_path: process.cwd() + '/' + edit[1], content: edit[2] } }] } });
+    return result(`wrote ${edit[1]}`);
+  }
+  if (/todos/.test(text)) {
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'td' + turns, name: 'TodoWrite', input: { todos: [{ content: 'Read the code', status: 'completed', activeForm: 'Reading the code' }, { content: 'Fix the bug', status: 'in_progress', activeForm: 'Fixing the bug' }, { content: 'Run tests', status: 'pending', activeForm: 'Running tests' }] } }] } });
+    return result('made a list');
+  }
+  if (/subagent/.test(text)) {
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'ag1', name: 'Agent', input: { description: 'Find the config', subagent_type: 'Explore', prompt: 'Look for config files' } }] } });
+    out({ type: 'system', subtype: 'task_started', tool_use_id: 'ag1', description: 'Find the config' });
+    out({ type: 'assistant', parent_tool_use_id: 'ag1', message: { content: [{ type: 'tool_use', id: 'sub1', name: 'Grep', input: { pattern: 'config' } }] } });
+    out({ type: 'assistant', parent_tool_use_id: 'ag1', message: { content: [{ type: 'text', text: 'Found it in lib/config.js' }] } });
+    out({ type: 'system', subtype: 'task_notification', tool_use_id: 'ag1', status: 'completed', summary: 'Config lives in lib/config.js', usage: { total_tokens: 1234, tool_uses: 1, duration_ms: 2000 } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ag1', content: [{ type: 'text', text: 'Config lives in lib/config.js' }] }] } });
+    return result('the subagent found it; dev server at http://localhost:5173/');
+  }
+  if (/makeplan/.test(text)) {
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'pl' + turns, name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it' } }] } });
+    out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it', planFilePath: '/tmp/plan.md' }, tool_use_id: 'pl' + turns } });
+    return;
+  }
   if (/plain/.test(text)) {
     const reply = `echo: ${text}${AT ? ` (forked at ${AT})` : ''}`;
     out({ type: 'stream_event', event: { type: 'message_start' } });

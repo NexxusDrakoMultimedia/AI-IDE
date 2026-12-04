@@ -45,6 +45,15 @@ A fresh install is seeded with demo sessions so the layout is populated. Seeded 
 - **Export.** Right-click a chat or ⌘K → *Export this chat as Markdown* downloads the conversation, with tool steps in collapsible `<details>` blocks and diffs as `diff` code blocks.
 - **Terminal.** ❯_ *Terminal* (or Ctrl+`) opens a terminal under the chat. Commands run one at a time with `bash -lc` in the chat's folder, and `cd` carries over to the next command. Output streams in; Ctrl+C stops the running command (and anything it started), Ctrl+L clears, ↑/↓ recall history. There is no TTY, so editors, prompts and REPLs don't work; use it for `git`, test runs, builds and the like. Turn it off in **Settings → Workspace**.
 - **Scheduled chats.** ⏰ in the chat header sends a message to that chat every hour, day, weekday or week at a set time (server time zone). A run is skipped, with a note in the chat, when the chat is busy, waiting on an approval, or schedules are paused in **Settings → Workspace**; a run missed while the server was down is made up if it is less than 6 hours late. The server must be running for schedules to fire.
+- **Rewind.** Before each turn the IDE snapshots the chat's repository: a commit object built from a temporary index, kept under `refs/ide/snapshots/`, so your branch, index and stash are not touched. Hover a message you sent and click **↶ Rewind** to go back to before it: the chat and the files, the chat only, or the files only. Rewinding the chat drops that message and everything after it, puts your message back in the box to edit, and the next turn continues Claude's conversation from just before it (`--resume-session-at` with `--fork-session`). Rewinding files removes files added since, puts changed and deleted ones back, and moves the branch back over commits made since, unless they were pushed. Snapshots are skipped outside git repositories and in folders with more than 5,000 untracked files; turn them off in **Settings → Claude Code**.
+- **Review changes.** **± Review** in the chat header shows every change since the chat started, or since before any of your messages: files with added and removed line counts, each hunk with **Revert this change**, and **Revert file**. It compares the snapshot with the folder as it is now, so it includes your own edits too.
+- **Mode, model and effort per chat.** The bar above the message box sets the permission mode (*Ask every time*, *Accept edits*, *Plan first*, *Don't ask*), the model and the effort for this chat; empty means the Settings default. In *Plan first* Claude proposes a plan and waits: the card offers **Approve plan** (then asks before each edit), **Approve and accept edits**, **Keep planning**, or **Keep planning, with feedback**.
+- **To-do list.** When Claude keeps a task list (TodoWrite, or TaskCreate and TaskUpdate), it is pinned under *You asked* with progress and the step in progress. Click the header to fold it.
+- **Subagents.** Each subagent Claude starts (the Agent or Task tool) is its own card with its type, the task it was given, its tool calls, tokens, time and result, instead of being mixed into the main chat's steps.
+- **Compare models.** ⌘K → *Compare models…* sends one message to 2–4 new chats, each with a different model and its own worktree. The comparison shows each one's status, time, estimated cost and changed files, with **Open**, **Review** and **Keep this one**, which merges that chat's commits and removes the other worktrees.
+- **Preview.** When a reply or the terminal mentions a dev server (`http://localhost:5173` and the like), **▶ :5173** appears in the chat header. It opens the app in a pane under the chat that reloads after each turn, with **↗** to open it in a tab; ⌘K → *Preview a dev server…* takes any port. On the machine the IDE runs on the pane loads the port directly. From another device, with a password set, it goes through a proxy on the next port up (`IDE_PREVIEW_PORT` to change it) that requires the IDE login and passes WebSockets for hot reload.
+- **Find in a chat.** ⌕ in the chat header or ⌘/Ctrl+Shift+F highlights matches in the transcript, opening collapsed steps; Return and Shift+Return move between them.
+- **Tags and archive.** Right-click a chat to give it tags (shown on the row; click a tag above the list to filter, and search matches tags) or to archive it. Archived chats leave the other groups and sit in a folded *Archived* group at the bottom.
 - **Images.** Paste, drop or 📎-attach up to 6 PNG, JPEG, GIF or WebP images (5 MB each) to a message. They are saved under `data/uploads` and sent to Claude with the text.
 - **Worktrees.** Tick *Work in its own git worktree* when starting a chat (or turn it on for every chat in Settings) and the chat gets its own branch, `ide/<number>-<title>`, checked out under `data/worktrees`. Parallel chats in one repo then never edit the same files. The chat header shows how many commits are ready; **Merge into main** merges them back with `--no-ff` (refusing when there is uncommitted work, and aborting cleanly on a conflict), and **Remove worktree** deletes the folder, keeping the branch unless it is fully merged.
 - After a turn, a reply that asks questions puts the session in **Waiting on you** (amber, blinking). A reply that ends in a numbered menu puts a **Yes / Decline** card in the right rail; Yes sends option 1.
@@ -78,7 +87,13 @@ On top of your chat turns, the Prompt Miner makes one call after each turn, and 
 | --- | --- |
 | New session | ＋ or ⌘/Ctrl+N; pick a folder, optional first message |
 | Search titles and transcripts | ⌘/Ctrl+F |
-| Pin, rename, close, delete | Right-click a session |
+| Pin, rename, tag, archive, close, delete | Right-click a session |
+| Rewind to before a message | Hover it, **↶ Rewind** |
+| Review or revert changes | **± Review** in the chat header |
+| Find in this chat | ⌘/Ctrl+Shift+F or ⌕ |
+| Plan first, or change model or effort | The bar above the message box |
+| Compare models | ⌘/Ctrl+K → *Compare models…* |
+| Preview a dev server | **▶ :port** in the chat header |
 | Switch tabs | Click, or ⌘/Ctrl+1…9; ⌘/Ctrl+W closes |
 | Stop a running turn | Esc or **Stop** |
 | Message while Claude works | Type and press Return; Claude reads it at its next step |
@@ -105,8 +120,9 @@ Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you ma
 
 | Section | What you can set |
 | --- | --- |
-| **Claude Code** | The command to run (with a **Test** button), permission mode, chat model, effort, and a spend cap per turn |
-| **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, and estimated spend in total, by kind and for your costliest chats |
+| **Claude Code** | The command to run (with a **Test** button), permission mode, chat model, effort, a spend cap per turn, and snapshots for rewind |
+| **Claude Code files** | Claude Code's own files, for you everywhere (`~/.claude`) or for a project: CLAUDE.md, permission rules (allow, ask, deny, default mode, extra folders), hooks as JSON, and MCP servers (listed with their health, added or removed with `claude mcp`). The CLI reads the same files. The old version of each file is kept as `.bak` |
+| **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, estimated spend in total, by kind and for your costliest chats, a spend history chart by day (7, 30 or 90 days) with totals by repository and chat, and a daily budget that warns you, or stops new turns, once passed |
 | **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
 | **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |
 | **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, the terminal, pausing scheduled chats, when chats go stale, how long closed chats stay listed, and demo mode. Also lists your scheduled chats and saved prompts |
