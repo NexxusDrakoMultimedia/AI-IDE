@@ -615,6 +615,13 @@ async function api(req, res, url) {
       broadcast('session', s);
       return json(res, 200, s);
     }
+    if (method === 'GET' && action === 'rewind-preview') {
+      try {
+        return json(res, 200, await runner.rewindPreview(s.id, String(url.searchParams.get('itemId') || '')));
+      } catch (e) {
+        return json(res, 409, { error: e.message });
+      }
+    }
     if (method === 'POST' && action === 'rewind') {
       const body = await readBody(req);
       try {

@@ -672,3 +672,7 @@ mark.fm.cur { background: var(--amber-dot); color: #1b1404; }
 @media (max-width: 1000px) { .sp-cols { grid-template-columns: 1fr; } }
 .t-agent .spinner, table.cmp .spinner { width: 10px; height: 10px; border: 2px solid var(--line-2); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; vertical-align: -1px; }
 @media (max-width: 820px) { .chat-title { flex-wrap: wrap; row-gap: 4px; } .chat-title .grow { flex-basis: calc(100% - 30px); } .chat-title .head-btn { margin-left: 0; } .cbar { padding: 2px 8px 0; } .cbar select { max-width: 46vw; } }
+.rw-files { max-height: 220px; overflow: auto; font-size: 12px; margin: 4px 0 8px; }
+.rw-files summary { cursor: pointer; color: var(--muted); }
+.rw-files ul { margin: 4px 0 6px; padding-left: 18px; font-family: var(--mono, monospace); }
+.rw-files .rw-del li { color: var(--red, #c4314b); }

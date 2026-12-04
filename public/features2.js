@@ -102,7 +102,32 @@ function openRewind(itemId) {
   $('rewindInfo').textContent = `This message and ${later - 1 ? `the ${later - 1} after it` : 'Claude’s reply to it'} go away. ${t.snapshot ? `Files can go back to how they were at ${clock(t.snapshot.at)}.` : t.snapshotSkipped ? `Files can’t be rewound: no snapshot (${t.snapshotSkipped}).` : 'Files can’t be rewound: no snapshot was taken before this message.'}`;
   $('rewindBoth').disabled = $('rewindFiles').disabled = !t.snapshot;
   $('rewindError').textContent = '';
+  $('rewindFilesList').innerHTML = '';
   $('rewindDialog').showModal();
+  if (t.snapshot) loadRewindPreview(s.id, itemId);
+}
+// Which files rewinding would put back or delete, before anything changes.
+async function loadRewindPreview(sid, itemId) {
+  const box = $('rewindFilesList');
+  box.innerHTML = '<p class="muted">Checking which files would change…</p>';
+  try {
+    const p = await api(`sessions/${sid}/rewind-preview?itemId=${encodeURIComponent(itemId)}`);
+    if (ui.rewinding !== itemId) return;
+    const list = (title, paths, cls) =>
+      paths.length ? `<details ${paths.length <= 8 ? 'open' : ''}><summary>${title} (${paths.length})</summary><ul class="${cls}">${paths.slice(0, 200).map((f) => `<li>${esc(f)}</li>`).join('')}${paths.length > 200 ? `<li class="muted">and ${paths.length - 200} more</li>` : ''}</ul></details>` : '';
+    let html = list('Put back as they were', p.restored || [], 'rw-back') + list('Deleted (made since then)', p.removed || [], 'rw-del');
+    if (!html) html = '<p class="muted">No files differ from then, in this chat’s folder.</p>';
+    if (p.movedFrom) html += `<p class="muted">The branch also moves back from ${esc(p.movedFrom.slice(0, 7))} (the commits stay in the reflog).</p>`;
+    if (p.busy) {
+      html += `<p class="form-error">${esc(p.busy)}. Rewinding files is blocked until it finishes.</p>`;
+      $('rewindBoth').disabled = $('rewindFiles').disabled = true;
+    }
+    box.innerHTML = html;
+  } catch (e) {
+    if (ui.rewinding !== itemId) return;
+    box.innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
+    $('rewindBoth').disabled = $('rewindFiles').disabled = true;
+  }
 }
 async function doRewind(files, conversation) {
   const s = ui.sessions.get(ui.active);

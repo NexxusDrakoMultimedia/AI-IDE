@@ -64,7 +64,7 @@ test('snapshots: take, change, restore puts files back and removes new ones, wit
   const ch = await snapshot.changes(snap);
   assert.deepStrictEqual(ch.files.map((f) => [f.path, f.status]).sort(), [['a.js', 'modified'], ['new.txt', 'added'], ['untracked.txt', 'deleted']]);
   const r = await snapshot.restore(snap);
-  assert.strictEqual(r.removed, 1);
+  assert.deepStrictEqual(r.removed, ['new.txt']);
   assert.strictEqual(fs.readFileSync(path.join(dir, 'a.js'), 'utf8'), 'one\nTWO\n');
   assert.strictEqual(fs.readFileSync(path.join(dir, 'untracked.txt'), 'utf8'), 'keep me');
   assert.ok(!fs.existsSync(path.join(dir, 'new.txt')));
@@ -88,6 +88,90 @@ test('snapshots: restore moves the branch back over local commits but refuses pu
   g('reset', '-q', '--hard', head);
   g('update-ref', 'refs/remotes/origin/main', head);
   await assert.rejects(snapshot.restore(snap), /already pushed/);
+});
+
+test('snapshots: a pushed commit in the middle is refused, not only the newest', async () => {
+  const dir = path.join(tmp, 'snap3');
+  const g = repo(dir);
+  const snap = await snapshot.take(dir, 't');
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'b');
+  g('add', '.');
+  g('commit', '-qm', 'two');
+  g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  fs.writeFileSync(path.join(dir, 'c.txt'), 'c');
+  g('add', '.');
+  g('commit', '-qm', 'three (local)');
+  await assert.rejects(snapshot.restore(snap), /already pushed/);
+  assert.ok(fs.existsSync(path.join(dir, 'c.txt')), 'nothing changed');
+});
+
+test('snapshots: files ignored when the snapshot was taken survive, even if the turn edited .gitignore', async () => {
+  const dir = path.join(tmp, 'snapign');
+  const g = repo(dir);
+  fs.writeFileSync(path.join(dir, '.gitignore'), '.env\nbuild/\n');
+  g('add', '.');
+  g('commit', '-qm', 'ignore');
+  fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
+  const snap = await snapshot.take(dir, 't');
+  // The turn stops ignoring .env and adds build output plus a real new file.
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'build/\n');
+  fs.mkdirSync(path.join(dir, 'build'));
+  fs.writeFileSync(path.join(dir, 'build', 'out.js'), 'x');
+  fs.writeFileSync(path.join(dir, 'made.txt'), 'm');
+  const ch = await snapshot.changes(snap);
+  assert.deepStrictEqual(ch.files.map((f) => f.path).sort(), ['.gitignore', 'made.txt']);
+  const p = await snapshot.plan(snap);
+  assert.deepStrictEqual(p.removed, ['made.txt']);
+  await snapshot.restore(snap);
+  assert.strictEqual(fs.readFileSync(path.join(dir, '.env'), 'utf8'), 'SECRET=1', 'an ignored file is never deleted');
+  assert.ok(fs.existsSync(path.join(dir, 'build', 'out.js')));
+  assert.ok(!fs.existsSync(path.join(dir, 'made.txt')));
+  assert.strictEqual(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), '.env\nbuild/\n');
+});
+
+test('snapshots: odd file names (" b/", spaces, non-ASCII) diff and restore by their real names', async () => {
+  const dir = path.join(tmp, 'snapnames');
+  const g = repo(dir);
+  fs.mkdirSync(path.join(dir, 'plan b'));
+  fs.writeFileSync(path.join(dir, 'plan b', 'a b.txt'), 'old\n');
+  fs.writeFileSync(path.join(dir, 'café ü.txt'), 'old\n');
+  g('add', '.');
+  g('commit', '-qm', 'names');
+  const snap = await snapshot.take(dir, 't');
+  fs.writeFileSync(path.join(dir, 'plan b', 'a b.txt'), 'new\n');
+  fs.writeFileSync(path.join(dir, 'café ü.txt'), 'new\n');
+  fs.writeFileSync(path.join(dir, 'x b'), 'n\n');
+  const { files } = await snapshot.changes(snap);
+  const by = Object.fromEntries(files.map((f) => [f.path, f]));
+  assert.deepStrictEqual(Object.keys(by).sort(), ['café ü.txt', 'plan b/a b.txt', 'x b']);
+  assert.strictEqual(by['plan b/a b.txt'].hunks.length, 1);
+  assert.match(by['café ü.txt'].hunks[0].lines.join('\n'), /\+new/);
+  await snapshot.revertFile(snap, 'café ü.txt');
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'café ü.txt'), 'utf8'), 'old\n');
+  await snapshot.restore(snap);
+  assert.strictEqual(fs.readFileSync(path.join(dir, 'plan b', 'a b.txt'), 'utf8'), 'old\n');
+  assert.ok(!fs.existsSync(path.join(dir, 'x b')));
+});
+
+test('snapshots: a nested repository the turn created is left alone and reported; within limits the rewind', async () => {
+  const dir = path.join(tmp, 'snapnest');
+  const g = repo(dir);
+  fs.mkdirSync(path.join(dir, 'app'));
+  fs.writeFileSync(path.join(dir, 'app', 'x.txt'), 'x\n');
+  g('add', '.');
+  g('commit', '-qm', 'app');
+  const snap = await snapshot.take(dir, 't');
+  const inner = path.join(dir, 'app', 'inner');
+  repo(inner);
+  fs.writeFileSync(path.join(dir, 'app', 'new.txt'), 'n');
+  fs.writeFileSync(path.join(dir, 'outside.txt'), 'o');
+  const p = await snapshot.plan(snap, { within: 'app' });
+  assert.ok(!p.removed.includes('outside.txt'), 'outside the chat folder is not touched');
+  const r = await snapshot.restore(snap, { within: 'app' });
+  assert.ok(r.removed.includes('app/new.txt'));
+  assert.deepStrictEqual(r.skipped, ['app/inner']);
+  assert.ok(fs.existsSync(path.join(inner, 'a.js')), 'the nested repository is not deleted');
+  assert.ok(fs.existsSync(path.join(dir, 'outside.txt')));
 });
 
 test('review: revert one hunk, then a whole new file', async () => {
@@ -163,6 +247,12 @@ test('rewind is refused while a turn runs', async () => {
   const u = s.transcript.find((t) => t.kind === 'user');
   await assert.rejects(runner.rewind(s.id, u.id, {}), /working/);
   await done(s);
+  // Files can't be rewound while another chat works in the same repository.
+  const other = store.create({ cwd: dir });
+  runner.send(other.id, 'plain slow');
+  await assert.rejects(runner.rewind(s.id, u.id, { files: true, conversation: false }), /is working in this repository/);
+  assert.match((await runner.rewindPreview(s.id, u.id)).busy, /working in this repository/);
+  await done(other);
   delete process.env.FAKE_DELAY;
 });
 
@@ -346,6 +436,10 @@ test('HTTP: prefs, tags, archive, changes, revert, rewind and spend endpoints', 
     assert.match((await post(`sessions/${s.id}/revert`, { since: 'base', file: '../etc/passwd' })).body.error, /no changes/, 'only files in the diff can be reverted');
 
     const u = s.transcript.find((t) => t.kind === 'user');
+    const pv = await get(`sessions/${s.id}/rewind-preview?itemId=${u.id}`);
+    assert.strictEqual(pv.status, 200);
+    assert.deepStrictEqual(pv.body.removed, ['g.txt']);
+    assert.ok(fs.existsSync(path.join(dir, 'g.txt')), 'the preview changes nothing');
     const rw = await post(`sessions/${s.id}/rewind`, { itemId: u.id, files: true, conversation: true });
     assert.strictEqual(rw.status, 200);
     assert.strictEqual(rw.body.text, 'edit:g.txt=G');
