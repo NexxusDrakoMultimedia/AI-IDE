@@ -315,6 +315,64 @@ test('parse helpers: ports and to-do tools', () => {
   assert.strictEqual(todos.length, 1);
 });
 
+test('stream edge cases: failed TaskCreate, background agents, ports only from Bash, bad to-dos', () => {
+  const s = store.create({ cwd: tmp });
+  const ev = (type, content, extra = {}) => runner.handleEvent(s, { type, message: { role: type, content }, ...extra }, () => {}, () => {}, {});
+  const use = (id, name, input) => ev('assistant', [{ type: 'tool_use', id, name, input }]);
+  const result = (id, text, is_error = false) => ev('user', [{ type: 'tool_result', tool_use_id: id, content: text, is_error }]);
+  use('t1', 'TaskCreate', { subject: 'Good' });
+  result('t1', 'Task #7 created');
+  use('t2', 'TaskCreate', { subject: 'Refused' });
+  result('t2', 'Permission denied', true);
+  use('t3', 'TaskCreate', { subject: 'No number' });
+  result('t3', 'ok');
+  assert.deepStrictEqual(s.todos.map((t) => [t.id, t.content]), [['7', 'Good'], ['local-t3', 'No number']]);
+  use('a1', 'Agent', { description: 'Bg', prompt: 'go', run_in_background: true });
+  result('a1', 'Async agent launched successfully. agentId: x');
+  assert.strictEqual(s.transcript.find((t) => t.id === 'a1').status, 'running', 'a launched background agent is still running');
+  runner.handleEvent(s, { type: 'system', subtype: 'task_notification', tool_use_id: 'a1', status: 'completed', summary: 'done' }, () => {}, () => {}, {});
+  assert.strictEqual(s.transcript.find((t) => t.id === 'a1').status, 'done');
+  use('r1', 'Read', { file_path: 'x' });
+  result('r1', 'DATABASE_URL=postgres://localhost:5432/x and http://localhost:8080');
+  assert.ok(!(s.previewPorts || []).length, 'ports in a file that was read are not dev servers');
+  use('b1', 'Bash', { command: 'npm run dev' });
+  result('b1', 'ready on http://localhost:5173 (db on localhost:5432)');
+  assert.deepStrictEqual(s.previewPorts, [5173]);
+  assert.doesNotThrow(() => use('w1', 'TodoWrite', { todos: [null, { content: 'ok', status: 'done' }, 3] }));
+  assert.deepStrictEqual(s.todos.map((t) => [t.content, t.status]), [['ok', 'completed']]);
+});
+
+test('fork keeps the chat’s mode and model, and rewinding a fork’s first message still branches', async () => {
+  const dir = path.join(tmp, 'forkrw');
+  repo(dir);
+  const src = store.create({ cwd: dir });
+  src.prefs = { mode: 'plan', model: 'sonnet', effort: null };
+  runner.send(src.id, 'plain one');
+  await done(src);
+  const f = runner.fork(src.id);
+  assert.deepStrictEqual(f.prefs, src.prefs);
+  assert.strictEqual(f.lastMessageUuid, src.lastMessageUuid);
+  runner.send(f.id, 'plain in the fork');
+  await done(f);
+  const first = f.transcript.filter((t) => t.kind === 'user').pop();
+  assert.ok(first.forkPendingBefore);
+  await runner.rewind(f.id, first.id, { files: false, conversation: true });
+  assert.ok(f.forkPending, 'the next turn forks again instead of writing into the original chat’s conversation');
+  assert.strictEqual(f.forkAt, src.lastMessageUuid);
+});
+
+test('plan approval “always” takes the mode the CLI suggested, but never one the IDE does not offer', async () => {
+  for (const [mode, want] of [['default', 'default'], ['bypassPermissions', 'acceptEdits']]) {
+    const s = store.create({ cwd: tmp });
+    s.prefs = { mode: 'plan' };
+    runner.send(s.id, `makeplan:${mode}`);
+    const ap = await until(() => s.transcript.find((t) => t.kind === 'approval' && t.state === 'pending'));
+    runner.answer(s.id, ap.id, 'always');
+    await done(s);
+    assert.strictEqual(s.prefs.mode, want, mode);
+  }
+});
+
 test('spend log: per-day summary and the daily budget', () => {
   const events = [];
   spend.onEvent((e) => events.push(e));

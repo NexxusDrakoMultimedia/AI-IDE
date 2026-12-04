@@ -58,7 +58,7 @@ function next() {
   }
   if (/makeplan/.test(text)) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'pl' + turns, name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it' } }] } });
-    out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it', planFilePath: '/tmp/plan.md' }, tool_use_id: 'pl' + turns } });
+    out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it', planFilePath: '/tmp/plan.md' }, tool_use_id: 'pl' + turns, permission_suggestions: [{ type: 'setMode', mode: (/makeplan:(\w+)/.exec(text) || [])[1] || 'acceptEdits', destination: 'session' }] } });
     return;
   }
   if (/plain/.test(text)) {

@@ -89,7 +89,7 @@ function agentCard(t) {
 /* ---------- rewind ---------- */
 function rewindButton(t) {
   const s = ui.sessions.get(ui.active);
-  if (!s || !t.id || s.status === 'working' || s.demo) return '';
+  if (!s || !t.id || t.steer || s.status === 'working' || s.demo) return '';
   return `<button class="t-rewind" data-rewind="${esc(t.id)}" title="Rewind to before this message">↶ Rewind</button>`;
 }
 function openRewind(itemId) {
