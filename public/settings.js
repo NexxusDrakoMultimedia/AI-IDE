@@ -150,7 +150,7 @@
     if (a.error) return `<div class="set-card bad">${esc(a.error)}</div>`;
     const badge = { api: ['API credits', 'api'], signin: ['Signed in', 'ok'], none: ['Not signed in', 'bad'], unknown: ['Could not check', 'api'] }[a.billing.kind];
     const s = a.spend;
-    const total = s.chats + s.miner + s.suggestions;
+    const total = s.chats + s.miner + s.suggestions + (s.commits || 0);
     return `<div class="set-card">
         <div class="acct-top"><span class="pill ${badge[1]}">${badge[0]}</span>
           <span>${a.cli.ok ? `Claude Code ${esc(a.cli.version)}` : `<b class="bad-text">CLI problem:</b> ${esc(a.cli.error)}`}</span>
@@ -165,6 +165,7 @@
           <div><b>${fmtUsd(s.chats)}</b><span>Chat turns</span></div>
           <div><b>${fmtUsd(s.miner)}</b><span>Prompt Miner</span></div>
           <div><b>${fmtUsd(s.suggestions)}</b><span>New topic checks</span></div>
+          <div><b>${fmtUsd(s.commits || 0)}</b><span>Commit messages</span></div>
         </div>
         ${s.top.length ? `<ul class="spend-top">${s.top.map((t) => `<li><a href="#" data-open-session="${t.id}">${String(t.number).padStart(4, '0')}: ${esc(t.title)}</a><span>${fmtUsd(t.total)}</span></li>`).join('')}</ul>` : '<p class="muted">Nothing spent yet.</p>'}
         <p class="muted">To spend less: lower Effort, set a Spend cap per turn, or use a cheaper model for the Prompt Miner and New topic check.</p>

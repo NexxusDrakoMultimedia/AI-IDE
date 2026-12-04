@@ -70,7 +70,12 @@
         <span class="ctx-label" id="ctxLabel"></span>
       </div>
       <div class="composer">
-        <textarea id="input" rows="2" placeholder="Message Claude"></textarea>
+        <div class="composer-main">
+          <div class="attach" id="attach" hidden></div>
+          <textarea id="input" rows="2" placeholder="Message Claude (paste or drop images)"></textarea>
+        </div>
+        <button class="icon-btn attach-btn" id="attachBtn" title="Attach images">📎</button>
+        <input type="file" id="attachFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
         <div class="composer-side">
           <button class="send" id="send" title="Send (Return)">↑</button>
           <button class="compact" id="compact" title="Compact the context">⊹ Compact</button>
@@ -89,11 +94,32 @@
       <label>Folder <input name="cwd" placeholder="/path/to/repo (defaults to the server's folder)"></label>
       <label>Icon <input name="icon" value="💬" maxlength="4"></label>
       <label>First message <textarea name="text" rows="3" placeholder="What should Claude work on?"></textarea></label>
+      <label class="check"><input type="checkbox" name="worktree" id="newWorktree"> Work in its own git worktree <span class="hint">its own branch and checkout, merged back when you choose</span></label>
       <label class="check"><input type="checkbox" name="pinned"> Pin to the top</label>
       <p class="form-error" id="newError"></p>
       <menu>
         <button value="cancel" formnovalidate>Cancel</button>
         <button value="ok" class="btn-primary">Start</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="diffDialog" class="wide">
+    <div class="dlg-head"><h3 id="diffTitle">Changes</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="diffBody" class="diff-body"></div>
+  </dialog>
+
+  <dialog id="commitDialog">
+    <form method="dialog" id="commitForm">
+      <h3 id="commitTitle">Commit</h3>
+      <p class="muted" id="commitFiles"></p>
+      <label>Message <textarea name="message" id="commitMsg" rows="5" placeholder="What changed and why" spellcheck="true"></textarea></label>
+      <p class="form-error" id="commitError"></p>
+      <menu>
+        <button type="button" id="commitSuggest" title="Claude reads the diff and writes a message">✳ Write it for me</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="btn-primary" id="commitGo">Commit all changes</button>
       </menu>
     </form>
   </dialog>

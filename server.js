@@ -10,7 +10,10 @@ const store = require('./lib/store');
 const runner = require('./lib/runner');
 const insights = require('./lib/insights');
 const suggest = require('./lib/suggest');
-const { repoInfo } = require('./lib/git');
+const uploads = require('./lib/uploads');
+const worktree = require('./lib/worktree');
+const gitlib = require('./lib/git');
+const { repoInfo } = gitlib;
 const { execFile } = require('child_process');
 
 const config = require('./lib/config');
@@ -18,7 +21,7 @@ const PORT = config.get('port');
 const HOST = config.get('host');
 const PUBLIC = path.join(__dirname, 'public');
 const BUILD = require('./package.json').version;
-const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 
 const clients = new Set();
 function broadcast(type, data) {
@@ -34,14 +37,21 @@ function json(res, code, body) {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req) {
+function readBody(req, max = 1e6) {
   return new Promise((resolve, reject) => {
     let b = '';
+    let over = false;
     req.on('data', (c) => {
+      if (over) return;
       b += c;
-      if (b.length > 1e6) req.destroy();
+      if (b.length > max) {
+        over = true;
+        b = '';
+        reject(Object.assign(new Error(`Request is over ${Math.round(max / 1e6)} MB`), { status: 413 }));
+      }
     });
     req.on('end', () => {
+      if (over) return;
       try {
         resolve(b ? JSON.parse(b) : {});
       } catch (e) {
@@ -55,16 +65,30 @@ function readBody(req) {
 async function repos() {
   const st = store.load();
   const byName = new Map((st.repos || []).map((r) => [r.name, { ...r }]));
-  const dirs = [...new Set(store.sessions().map((s) => s.cwd).filter((d) => d && fs.existsSync(d)))];
-  const seen = new Set();
-  for (const dir of dirs) {
-    const info = await repoInfo(dir);
-    if (!info || seen.has(info.top) || !info.lastCommit) continue;
-    seen.add(info.top);
-    delete info.top;
-    byName.set(info.name, info);
+  const live = new Map(); // top -> info
+  for (const s of store.sessions()) {
+    if (!s.cwd || !fs.existsSync(s.cwd) || (s.worktree && s.worktree.removed)) continue;
+    const info = await repoInfo(s.cwd);
+    if (!info || live.has(info.top) || !info.lastCommit) continue;
+    if (s.worktree && s.worktree.path === info.top) {
+      info.worktreeOf = { session: s.id, number: s.number, base: path.basename(s.worktree.base) };
+      info.name = `${info.worktreeOf.base} · ${String(s.number).padStart(4, '0')}`;
+    }
+    byName.delete(info.name);
+    live.set(info.top, info);
   }
-  return [...byName.values()].sort((a, b) => b.lastCommit - a.lastCommit);
+  return [...byName.values(), ...[...live.values()].map(({ top, ...r }) => r)].sort((a, b) => b.lastCommit - a.lastCommit);
+}
+
+// Git actions run only in repositories that a chat works in.
+async function knownRepo(p) {
+  if (!p || typeof p !== 'string' || !path.isAbsolute(p)) return null;
+  for (const s of store.sessions()) {
+    if (!s.cwd || !fs.existsSync(s.cwd)) continue;
+    const top = await gitlib.git(s.cwd, ['rev-parse', '--show-toplevel']);
+    if (top && path.resolve(top) === path.resolve(p)) return top;
+  }
+  return null;
 }
 
 function listFiles(dir) {
@@ -158,7 +182,7 @@ async function account() {
     apiKeySet,
     authTokenSet,
     billing,
-    spend: { chats: sum('cost'), miner: sum('insightsCost'), suggestions: sum('suggestCost'), top },
+    spend: { chats: sum('cost'), miner: sum('insightsCost'), suggestions: sum('suggestCost'), commits: store.load().commitMessageCost || 0, top },
   };
 }
 
@@ -226,6 +250,34 @@ async function api(req, res, url) {
     });
   }
   if (method === 'GET' && parts[0] === 'repos') return json(res, 200, await repos());
+  if (parts[0] === 'git' && parts[1]) {
+    const q = method === 'GET' ? { path: url.searchParams.get('path') } : await readBody(req);
+    const top = await knownRepo(q.path);
+    if (!top) return json(res, 404, { error: 'No chat works in that repository' });
+    try {
+      if (method === 'GET' && parts[1] === 'diff') return json(res, 200, await gitlib.diff(top));
+      if (method === 'GET' && parts[1] === 'pr') return json(res, 200, await gitlib.prUrl(top));
+      if (method === 'POST' && parts[1] === 'message') {
+        const r = await gitlib.suggestMessage(top);
+        if (r.cost) {
+          store.load().commitMessageCost = (store.load().commitMessageCost || 0) + r.cost;
+          store.save();
+        }
+        return json(res, 200, { message: r.message });
+      }
+      if (method === 'POST' && parts[1] === 'commit') return json(res, 200, await gitlib.commit(top, q.message));
+      if (method === 'POST' && parts[1] === 'push') return json(res, 200, await gitlib.push(top));
+    } catch (e) {
+      return json(res, 409, { error: e.message });
+    }
+    return json(res, 404, { error: 'Unknown git action' });
+  }
+  if (method === 'GET' && parts[0] === 'uploads' && parts[1]) {
+    const f = uploads.file(parts[1]);
+    if (!f) return json(res, 404, { error: 'Not found' });
+    res.writeHead(200, { 'Content-Type': uploads.mimeOf(parts[1]), 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' });
+    return fs.createReadStream(f).pipe(res);
+  }
   if (method === 'GET' && parts[0] === 'events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write('retry: 2000\n\n');
@@ -249,7 +301,18 @@ async function api(req, res, url) {
   if (method === 'POST' && parts[0] === 'sessions' && !parts[1]) {
     const body = await readBody(req);
     if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `Folder not found: ${body.cwd}` });
-    const s = store.create(body);
+    const { worktree: wantWorktree, ...fields } = body;
+    const s = store.create(fields);
+    if (wantWorktree) {
+      try {
+        s.worktree = await worktree.create(s.cwd, s.number, s.title === 'New chat' ? body.text || 'chat' : s.title);
+        s.cwd = s.worktree.cwd;
+        store.save();
+      } catch (e) {
+        store.remove(s.id);
+        return json(res, 400, { error: e.message });
+      }
+    }
     broadcast('session', s);
     if (body.text) runner.send(s.id, body.text);
     return json(res, 201, s);
@@ -258,8 +321,34 @@ async function api(req, res, url) {
     const s = store.get(parts[1]);
     if (!s) return json(res, 404, { error: 'No such session' });
     const action = parts[2];
+    if (action === 'worktree') {
+      if (!s.worktree) return json(res, 400, { error: 'This chat has no worktree' });
+      if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)) });
+      if (method !== 'POST') return json(res, 405, { error: 'Use GET or POST' });
+      const body = await readBody(req);
+      if (runner.isRunning(s.id)) return json(res, 409, { error: 'Claude is working in this chat. Wait for the turn to end.' });
+      try {
+        if (body.action === 'merge') {
+          const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
+          s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
+        } else if (body.action === 'remove') {
+          const r = await worktree.remove(s.worktree, { force: !!body.force });
+          s.worktree.removed = true;
+          s.status = 'closed';
+          s.closedAt = Date.now();
+          s.transcript.push({ kind: 'note', text: `Removed the worktree${r.branchDeleted ? ` and its merged branch ${s.worktree.branch}` : `; the branch ${s.worktree.branch} is kept`}. This chat is closed.` });
+        } else return json(res, 400, { error: 'Unknown action' });
+      } catch (e) {
+        return json(res, 409, { error: e.message });
+      }
+      store.save();
+      broadcast('session', s);
+      return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)) });
+    }
     if (method === 'DELETE' && !action) {
       runner.stop(s.id);
+      // Remove a clean worktree; one with uncommitted work stays on disk.
+      if (s.worktree && !s.worktree.removed) await worktree.remove(s.worktree).catch(() => {});
       insights.stop(s.id);
       suggest.stop(s.id);
       store.remove(s.id);
@@ -267,11 +356,27 @@ async function api(req, res, url) {
       return json(res, 200, { ok: true });
     }
     if (method === 'POST') {
-      const body = await readBody(req);
+      const body = await readBody(req, action === 'message' ? 45e6 : 1e6);
       try {
         if (action === 'message') {
-          if (!body.text || !String(body.text).trim()) return json(res, 400, { error: 'Empty message' });
-          runner.send(s.id, String(body.text));
+          const text = String(body.text || '').trim();
+          const hasImages = Array.isArray(body.images) && body.images.length > 0;
+          if (!text && !hasImages) return json(res, 400, { error: 'Empty message' });
+          if (runner.isRunning(s.id)) return json(res, 409, { error: 'A turn is already running in this session' });
+          let images = [];
+          try {
+            images = uploads.saveAll(body.images);
+          } catch (e) {
+            return json(res, 400, { error: e.message });
+          }
+          try {
+            runner.send(s.id, text, { images });
+          } catch (e) {
+            uploads.removeAll(images);
+            throw e;
+          }
+        } else if (action === 'approval') {
+          runner.answer(s.id, String(body.id || ''), String(body.decision || ''), body.message);
         } else if (action === 'stop') runner.stop(s.id);
         else if (action === 'compact') runner.send(s.id, '/compact');
         else if (action === 'suggestion') {
@@ -319,7 +424,7 @@ function serveStatic(req, res, url) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   if (url.pathname.startsWith('/api/')) {
-    api(req, res, url).catch((e) => json(res, 500, { error: e.message }));
+    api(req, res, url).catch((e) => json(res, e.status || (e instanceof SyntaxError ? 400 : 500), { error: e instanceof SyntaxError ? 'Request body is not valid JSON' : e.message }));
   } else serveStatic(req, res, url);
 });
 
