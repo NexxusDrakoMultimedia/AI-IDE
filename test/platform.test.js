@@ -105,8 +105,15 @@ test('killTree ends a process and its children', async () => {
 test('command-line options map to the server’s environment variables', () => {
   const env = {};
   const o = parse(['--port', '5000', '--host=0.0.0.0', '--data-dir', 'rel', '--claude', 'C:\\x\\claude.exe', '--demo', '--no-open'], env);
-  assert.deepStrictEqual(env, { PORT: '5000', HOST: '0.0.0.0', IDE_DATA_DIR: path.resolve('rel'), CLAUDE_BIN: 'C:\\x\\claude.exe', DEMO: '1' });
+  assert.deepStrictEqual(env, { PORT: '5000', HOST: '0.0.0.0', IDE_DATA_DIR: path.resolve('rel'), IDE_CLI_OVERRIDES: JSON.stringify({ claudeBin: 'C:\\x\\claude.exe', demo: true }) });
   assert.strictEqual(o.open, false);
+  // A relative path is taken from here, not from each chat's folder; a bare name stays a PATH lookup.
+  const e2 = {};
+  parse(['--claude', 'bin/fake.js'], e2);
+  assert.strictEqual(JSON.parse(e2.IDE_CLI_OVERRIDES).claudeBin, path.resolve('bin/fake.js'));
+  const e3 = {};
+  parse(['--claude', '"claude"'], e3);
+  assert.strictEqual(JSON.parse(e3.IDE_CLI_OVERRIDES).claudeBin, 'claude');
   assert.throws(() => parse(['--port'], {}), /needs a value/);
   assert.throws(() => parse(['--port', '70000'], {}), /1 to 65535/);
   assert.throws(() => parse(['serve'], {}), /Unknown option/);

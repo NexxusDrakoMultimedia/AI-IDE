@@ -27,6 +27,8 @@ It opens in your browser and keeps running in its window or terminal; close that
 claude-code-ide [--port 4317] [--host 127.0.0.1] [--data-dir <dir>] [--claude <path>] [--demo] [--no-open] [--version] [--help]
 ```
 
+`--demo` and `--claude` win over what Settings has saved, for that run (Settings shows *From the command line*). A relative `--claude` path is taken from the folder you ran the command in. If the executable was double-clicked on Windows and cannot start (say the port is taken by something else), its window waits for Enter so you can read why.
+
 To build one yourself, for the OS you're on (Node 20.12+, 22 recommended):
 
 ```bash
@@ -76,7 +78,7 @@ A fresh install is seeded with demo sessions so the layout is populated. Seeded 
 - **To-do list.** When Claude keeps a task list (TodoWrite, or TaskCreate and TaskUpdate), it is pinned under *You asked* with progress and the step in progress. Click the header to fold it.
 - **Subagents.** Each subagent Claude starts (the Agent or Task tool) is its own card with its type, the task it was given, its tool calls, tokens, time and result, instead of being mixed into the main chat's steps.
 - **Compare models.** ⌘K → *Compare models…* sends one message to 2–4 new chats, each with a different model and its own worktree. The comparison shows each one's status, time, estimated cost and changed files, with **Open**, **Review** and **Keep this one**, which merges that chat's commits and removes the other worktrees.
-- **Preview.** When a reply or the terminal mentions a dev server (`http://localhost:5173` and the like), **▶ :5173** appears in the chat header. It opens the app in a pane under the chat that reloads after each turn, with **↗** to open it in a tab; ⌘K → *Preview a dev server…* takes any port. On the machine the IDE runs on the pane loads the port directly. From another device, with a password set, it goes through a proxy on the next port up (`IDE_PREVIEW_PORT` to change it) that requires the IDE login and passes WebSockets for hot reload.
+- **Preview.** When a reply or the terminal mentions a dev server (`http://localhost:5173` and the like), **▶ :5173** appears in the chat header. It opens the app in a pane under the chat that reloads after each turn, with **↗** to open it in a tab; ⌘K → *Preview a dev server…* takes any port. On the machine the IDE runs on the pane loads the port directly. From another device, with a password set, it goes through a proxy on the next port up (`IDE_PREVIEW_PORT` to change it) that requires the IDE login and passes WebSockets for hot reload. Behind an HTTPS reverse proxy, forward a second address to that port and set `IDE_PREVIEW_URL` to it, so the pane loads over HTTPS too.
 - **Find in a chat.** ⌕ in the chat header or ⌘/Ctrl+Shift+F highlights matches in the transcript, opening collapsed steps; Return and Shift+Return move between them.
 - **Tags and archive.** Right-click a chat to give it tags (shown on the row; click a tag above the list to filter, and search matches tags) or to archive it. Archived chats leave the other groups and sit in a folded *Archived* group at the bottom.
 - **Images.** Paste, drop or 📎-attach up to 6 PNG, JPEG, GIF or WebP images (5 MB each) to a message. They are saved under `data/uploads` and sent to Claude with the text.

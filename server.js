@@ -868,6 +868,18 @@ const server = http.createServer((req, res) => {
   } else serveStatic(req, res, url);
 });
 
+// Exit after a startup error. A Windows executable started from Explorer has a console of its
+// own that closes as soon as the process ends, so wait for Enter (up to a minute) first, or the
+// message vanishes unread. From a terminal, or with any option given, exit at once.
+function fatalExit() {
+  const ownConsole = platform.packaged() && process.platform === 'win32' && process.stdin.isTTY && process.argv.length <= 2;
+  if (!ownConsole) process.exit(1);
+  console.error('\nPress Enter to close this window.');
+  setTimeout(() => process.exit(1), 60000).unref();
+  process.stdin.resume();
+  process.stdin.once('data', () => process.exit(1));
+}
+
 // Start listening. With open, also open the IDE in the browser (the executable does this),
 // and if another copy is already on the port, open that one instead.
 function start({ open = false } = {}) {
@@ -875,11 +887,11 @@ function start({ open = false } = {}) {
     console.error(`Refusing to listen on ${HOST} without a password: anyone who can reach it could run commands on this machine.
 Set one first: start on 127.0.0.1 and use Settings → Remote access, or set IDE_PASSWORD.
 If something in front of this server already handles login, set IDE_ALLOW_NO_PASSWORD=1.`);
-    process.exit(1);
+    return fatalExit();
   }
   store.load();
   const pp = previewProxyPort();
-  if (pp && (!Number.isInteger(pp) || pp < 1 || pp > 65535 || pp === PORT)) console.error(`Not starting the preview proxy: port ${pp} is not usable. Set PREVIEW_PORT to a free port.`);
+  if (pp && (!Number.isInteger(pp) || pp < 1 || pp > 65535 || pp === PORT)) console.error(`Not starting the preview proxy: port ${pp} is not usable. Set IDE_PREVIEW_PORT to a free port.`);
   else if (pp) preview.start(pp, HOST, { idePort: PORT, onListening: (p) => (previewStarted = p), onError: () => (previewStarted = null) });
   const shown = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST;
   const url = `http://${shown}:${PORT}/`;
@@ -888,7 +900,7 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
       console.error(`Port ${PORT} is already in use${open ? '. If the IDE is already running there, it opens now.' : '.'} To use another port, start with --port <number> (or PORT=<number>).`);
       if (open) platform.openUrl(url);
     } else console.error(`Could not listen on ${HOST}:${PORT}: ${e.message}`);
-    process.exit(1);
+    fatalExit();
   });
   server.listen(PORT, HOST, () => {
     console.log(`Claude Code IDE on ${url}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
@@ -897,6 +909,8 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     if (open) platform.openUrl(url);
   });
   const shutdown = () => {
+    // Save first: Windows may end the process soon after a console close event.
+    store.save(true);
     runner.stopAll();
     insights.stopAll();
     suggest.stopAll();

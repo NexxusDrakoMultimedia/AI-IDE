@@ -57,7 +57,7 @@ const until = async (fn, ms = 20000) => {
   throw new Error(`timed out${last ? `: ${last.message}` : ''}`);
 };
 function stopProcess(child) {
-  if (child.exitCode !== null) return Promise.resolve();
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   const exited = new Promise((r) => child.once('exit', r));
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
   else child.kill('SIGTERM');
@@ -96,8 +96,8 @@ test('serves the page from the package, runs a chat turn and the terminal, keeps
   child.stderr.on('data', (c) => (log += c));
   const base = `http://127.0.0.1:${port}`;
   try {
-    await until(() => log.includes(`:${port}/`));
-    assert.match(log, new RegExp(`Data: ${data.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`));
+    await until(() => /Data: .*\r?\n/.test(log)); // the whole line, not part of it
+    assert.match(log, new RegExp(`Data: ${data.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}\r?\n`));
 
     const index = await fetch(base + '/');
     assert.strictEqual(index.status, 200);
@@ -110,7 +110,17 @@ test('serves the page from the package, runs a chat turn and the terminal, keeps
     }
     assert.match((await fetch(`${base}/app.js`)).headers.get('content-type'), /javascript/);
     assert.strictEqual((await fetch(`${base}/nope.js`)).status, 404);
-    for (const bad of ['/..%2fserver.js', '/..%5cserver.js', '/%2e%2e/package.json', '/C:%5cWindows%5cwin.ini', '/sub//x.js']) assert.ok([403, 404].includes((await fetch(base + bad)).status), bad);
+    // A file one folder above the page's files: never served, whatever the spelling.
+    fs.writeFileSync(path.join(tmp, 'secret.txt'), 'SENTINEL-not-for-the-web');
+    for (const bad of ['/..%2fsecret.txt', '/..%5csecret.txt', '/C:%5cWindows%5cwin.ini', '/sub//x.js']) {
+      const r = await fetch(base + bad);
+      assert.strictEqual(r.status, 403, bad);
+      assert.doesNotMatch(await r.text(), /SENTINEL/, bad);
+    }
+    // %2e%2e is normalised away by URL parsing, leaving a file that is not in public/.
+    const dots = await fetch(base + '/%2e%2e/secret.txt');
+    assert.strictEqual(dots.status, 404);
+    assert.doesNotMatch(await dots.text(), /SENTINEL/);
 
     const state = await (await fetch(`${base}/api/state`)).json();
     assert.strictEqual(state.build, pkg.version);
@@ -132,10 +142,33 @@ test('serves the page from the package, runs a chat turn and the terminal, keeps
       return !st.running && st.buffer.includes('term-ok') && st;
     });
     assert.strictEqual(fs.realpathSync.native(t.cwd), fs.realpathSync.native(tmp), '`cd` carries over, as a path Node can use');
+    // The chat and its reply are written to --data-dir (saves are debounced, so wait for it).
+    const saved = await until(() => {
+      const st = JSON.parse(fs.readFileSync(path.join(data, 'state.json'), 'utf8'));
+      const s = st.sessions.find((x) => x.id === sid);
+      return s && s.transcript.some((x) => x.kind === 'assistant' && x.text === 'echo: plain hello from the package') && s;
+    });
+    assert.strictEqual(saved.title, 'Packaged');
   } finally {
     await stopProcess(child);
   }
-  assert.ok(fs.existsSync(path.join(data, 'state.json')), `state saved in --data-dir\n${log}`);
+});
+
+test('--demo wins over a demo setting saved in Settings', async () => {
+  const port = await freePort();
+  const data = path.join(tmp, 'data-demo');
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify({ demo: false }));
+  const child = spawn(launcher.cmd, [...launcher.pre, '--port', String(port), '--data-dir', data, '--demo', '--no-open'], { env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  child.stdout.on('data', (c) => (log += c));
+  child.stderr.on('data', (c) => (log += c));
+  try {
+    await until(() => /Claude Code IDE on .*\r?\n/.test(log));
+    assert.match(log, /\(demo mode\)/, log);
+  } finally {
+    await stopProcess(child);
+  }
 });
 
 test('a second copy on the same port says so instead of crashing', async () => {
@@ -164,7 +197,7 @@ test('the executable keeps data in the user’s application data folder by defau
   child.stdout.on('data', (c) => (log += c));
   child.stderr.on('data', (c) => (log += c));
   try {
-    await until(() => log.includes('Data: '));
+    await until(() => /Data: .*\r?\n/.test(log));
     assert.ok(log.includes(`Data: ${expected}`), log);
     await fetch(`http://127.0.0.1:${port}/api/state`);
   } finally {

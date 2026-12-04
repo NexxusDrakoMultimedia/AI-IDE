@@ -22,6 +22,25 @@ function filesUnder(dir, base = dir) {
   });
 }
 
+// node.exe is signed by the OpenJS Foundation; injecting the app breaks that signature, and a
+// broken signature looks worse to Windows than none. Remove it with signtool when available.
+function removeWindowsSignature(exe) {
+  const kits = path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Windows Kits', '10', 'bin');
+  let tool = null;
+  try {
+    const versions = fs.readdirSync(kits).filter((v) => /^10\./.test(v)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    for (const v of versions) {
+      const f = path.join(kits, v, 'x64', 'signtool.exe');
+      if (fs.existsSync(f)) {
+        tool = f;
+        break;
+      }
+    }
+  } catch {}
+  if (!tool) return console.warn('signtool not found: the executable keeps node.exe’s now-invalid signature');
+  execFileSync(tool, ['remove', '/s', exe], { stdio: 'inherit' });
+}
+
 async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 20 || (major === 20 && minor < 12)) throw new Error(`Node ${process.versions.node} cannot embed the page's files; use Node 20.12 or newer (22 recommended).`);
@@ -40,6 +59,7 @@ async function main() {
   fs.copyFileSync(process.execPath, exe);
   fs.chmodSync(exe, 0o755);
   if (process.platform === 'darwin') execFileSync('codesign', ['--remove-signature', exe], { stdio: 'inherit' });
+  if (process.platform === 'win32') removeWindowsSignature(exe);
 
   const { inject } = require('postject');
   await inject(exe, 'NODE_SEA_BLOB', fs.readFileSync(blob), { sentinelFuse: FUSE, machoSegmentName: process.platform === 'darwin' ? 'NODE_SEA' : undefined, overwrite: true });

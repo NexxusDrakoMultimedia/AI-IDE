@@ -16,6 +16,7 @@
     saved: () => '<span class="src src-saved" title="Set on this page">Saved</span>',
     env: (d) => `<span class="src src-env" title="From the ${esc(d.env)} environment variable. Saving here overrides it.">From ${esc(d.env)}</span>`,
     default: () => '<span class="src">Default</span>',
+    cli: () => '<span class="src src-env" title="Set on the command line for this run; it wins over this page until the IDE restarts without it">From the command line</span>',
   };
 
   window.openSettings = (group) => openSettings(group);

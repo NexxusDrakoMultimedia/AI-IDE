@@ -9,7 +9,7 @@
     "demo": "node cli.js --demo",
     "bundle": "node scripts/bundle.js",
     "build:exe": "node scripts/build-exe.js",
-    "test": "node --test test/*.test.js"
+    "test": "node scripts/test.js"
   },
   "engines": {
     "node": ">=18"

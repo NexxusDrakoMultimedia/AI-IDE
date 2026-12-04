@@ -21,8 +21,11 @@ Usage: claude-code-ide [options]
 
 Every option can also be set in Settings once it is running.`;
 
+// --demo and --claude go in IDE_CLI_OVERRIDES, which beats saved settings (plain environment
+// variables do not, so a value saved once in Settings would silently win over the flag).
 function parse(argv, env) {
   const out = { open: null };
+  const overrides = {};
   const need = (i, flag) => {
     const v = argv[i + 1];
     if (v === undefined || v.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -45,13 +48,21 @@ function parse(argv, env) {
       }
       case '--host': env.HOST = val(); break;
       case '--data-dir': env.IDE_DATA_DIR = require('path').resolve(val()); break;
-      case '--claude': env.CLAUDE_BIN = val(); break;
-      case '--demo': env.DEMO = '1'; break;
+      case '--claude': {
+        // A path is taken from where the command was run, not from each chat's folder.
+        const v = val().trim().replace(/^"(.*)"$/, '$1');
+        const path = require('path');
+        const relative = !path.win32.isAbsolute(v) && !path.posix.isAbsolute(v) && (/[\\/]/.test(v) || /\.(c|m)?js$/i.test(v));
+        overrides.claudeBin = relative ? path.resolve(v) : v;
+        break;
+      }
+      case '--demo': overrides.demo = true; break;
       case '--open': out.open = true; break;
       case '--no-open': out.open = false; break;
       default: throw new Error(`Unknown option ${argv[i]}. Try --help.`);
     }
   }
+  if (Object.keys(overrides).length) env.IDE_CLI_OVERRIDES = JSON.stringify(overrides);
   return out;
 }
 
