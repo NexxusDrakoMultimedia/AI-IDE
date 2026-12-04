@@ -18,6 +18,14 @@ const auth = require('./lib/auth');
 const files = require('./lib/files');
 const terminal = require('./lib/terminal');
 const schedule = require('./lib/schedule');
+const snapshot = require('./lib/snapshot');
+const spend = require('./lib/spend');
+const P = require('./lib/parse');
+const preview = require('./lib/preview');
+const claudeconfig = require('./lib/claudeconfig');
+// For browsers on other machines, previews go through a proxy on the next port.
+const PREVIEW_PORT = Number(process.env.IDE_PREVIEW_PORT) || null;
+let previewStarted = null; // the proxy's port once it listens
 const { toMarkdown } = require('./lib/exportmd');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
@@ -45,7 +53,20 @@ function broadcast(type, data) {
 }
 runner.onChange((s) => broadcast('session', s));
 runner.onUsage((u) => broadcast('usage', u));
-terminal.onEvent((ev) => broadcast('term', ev));
+terminal.onEvent((ev) => {
+  broadcast('term', ev);
+  // A dev server's address in the terminal offers a preview.
+  if (ev.chunk) {
+    const s = store.get(ev.id);
+    const before = s && JSON.stringify(s.previewPorts || []);
+    if (s) runner.notePorts(s, ev.chunk);
+    if (s && JSON.stringify(s.previewPorts || []) !== before) {
+      store.save();
+      broadcast('session', s);
+    }
+  }
+});
+spend.onEvent((ev) => broadcast('budget', ev));
 schedule.start({ send: (id, text) => runner.send(id, text), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
@@ -318,6 +339,103 @@ async function api(req, res, url) {
       return json(res, 200, { ok: true });
     }
   }
+  if (parts[0] === 'preview' && method === 'POST') {
+    const body = await readBody(req);
+    const port = Number(body.port);
+    if (!preview.validPort(port) || port === PORT) return json(res, 400, { error: 'Choose a port between 1024 and 65535' });
+    const proxied = !isLoopback(hostName(req.headers.host)) && previewStarted;
+    if (proxied) res.setHeader('Set-Cookie', preview.cookieFor(port, isHttps(req)));
+    return json(res, 200, { direct: !proxied, proxyPort: proxied || null, note: proxied ? null : isLoopback(hostName(req.headers.host)) ? null : 'Previews from another device need a password (Settings → Remote access) and a restart.' });
+  }
+  if (parts[0] === 'claude-config') {
+    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, 600_000);
+    const scope = q.scope === 'project' ? 'project' : 'user';
+    const top = scope === 'project' ? await knownRepo(q.repo) : null;
+    if (scope === 'project' && !top) return json(res, 404, { error: 'No chat works in that repository' });
+    try {
+      if (method === 'GET') return json(res, 200, claudeconfig.read(scope, top));
+      if (q.file === 'claudeMd') return json(res, 200, claudeconfig.writeClaudeMd(scope, top, q.text));
+      return json(res, 200, claudeconfig.writeSettings(scope, top, q.file === 'local' ? 'local' : 'settings', { permissions: q.permissions, hooks: q.hooks }));
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+  }
+  if (parts[0] === 'mcp') {
+    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req);
+    const top = q.repo ? await knownRepo(q.repo) : null;
+    if (q.repo && !top) return json(res, 404, { error: 'No chat works in that repository' });
+    const cwd = top || os.homedir();
+    try {
+      if (method === 'GET') return json(res, 200, await claudeconfig.mcpList(cwd));
+      if (q.action === 'add') return json(res, 200, { message: await claudeconfig.mcpAdd(cwd, q) });
+      if (q.action === 'remove') return json(res, 200, { message: await claudeconfig.mcpRemove(cwd, q.name, q.scope) });
+      return json(res, 400, { error: 'Unknown action' });
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+  }
+  if (method === 'POST' && parts[0] === 'compare') {
+    // The same message in two to four chats, each on its own model and its own worktree.
+    const body = await readBody(req, 200_000);
+    const text = String(body.text || '').trim();
+    const models = [...new Set((Array.isArray(body.models) ? body.models : []).map((m) => String(m || '').trim()).filter(Boolean))];
+    if (!text) return json(res, 400, { error: 'Write the message to compare' });
+    if (models.length < 2 || models.length > 4) return json(res, 400, { error: 'Choose two to four models' });
+    if (models.some((m) => !/^[\w.\-\[\]]{1,80}$/.test(m))) return json(res, 400, { error: 'That does not look like a model name' });
+    const cwd = body.cwd || config.get('defaultCwd') || process.cwd();
+    if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
+    if (!(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Comparing needs a git repository, so each model works in its own worktree' });
+    const group = crypto.randomUUID().slice(0, 8);
+    const title = P.short(String(body.title || '').trim() || text, 50);
+    const made = [];
+    try {
+      for (const model of models) {
+        const s = store.create({ title: `${title} · ${model.replace(/^claude-/, '')}`, cwd, icon: '⚖' });
+        made.push(s);
+        s.worktree = await worktree.create(cwd, s.number, `${title}-${model}`);
+        s.cwd = s.worktree.cwd;
+        s.prefs = { model };
+        s.compare = { group, model, text: P.short(text, 300), at: Date.now() };
+        store.save();
+      }
+    } catch (e) {
+      for (const s of made) {
+        if (s.worktree) await worktree.remove(s.worktree, { force: true }).catch(() => {});
+        store.remove(s.id);
+      }
+      return json(res, 400, { error: e.message });
+    }
+    for (const s of made) {
+      broadcast('session', s);
+      try {
+        runner.send(s.id, text);
+      } catch (e) {
+        s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
+        broadcast('session', s);
+      }
+    }
+    return json(res, 201, { group, ids: made.map((s) => s.id) });
+  }
+  if (method === 'GET' && parts[0] === 'compare' && parts[1]) {
+    // Per chat: files and lines changed in its worktree since it started.
+    const chats = store.sessions().filter((s) => s.compare && s.compare.group === parts[1]);
+    const out = [];
+    for (const s of chats) {
+      let stat = null;
+      if (s.baseSnapshot && !(s.worktree && s.worktree.removed)) {
+        try {
+          const { files } = await snapshot.changes(s.baseSnapshot);
+          stat = { files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) };
+        } catch {}
+      }
+      out.push({ id: s.id, stat });
+    }
+    return json(res, 200, { chats: out });
+  }
+  if (method === 'GET' && parts[0] === 'spend') {
+    const days = Math.min(120, Math.max(7, Number(url.searchParams.get('days')) || 30));
+    return json(res, 200, spend.summary(days));
+  }
   if (method === 'GET' && parts[0] === 'export') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
     return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
@@ -380,6 +498,8 @@ async function api(req, res, url) {
         const r = await gitlib.suggestMessage(top);
         if (r.cost) {
           store.load().commitMessageCost = (store.load().commitMessageCost || 0) + r.cost;
+          const chat = store.sessions().find((x) => x.repo === path.basename(top));
+          spend.record({ session: chat ? { id: null, repo: chat.repo } : null, kind: 'commit', usd: r.cost });
           store.save();
         }
         return json(res, 200, { message: r.message });
@@ -471,6 +591,64 @@ async function api(req, res, url) {
       broadcast('session', s);
       return json(res, 200, s);
     }
+    if (method === 'POST' && action === 'prefs') {
+      const body = await readBody(req);
+      const modes = config.SETTINGS.find((d) => d.key === 'permissionMode').options.map((o) => o.value);
+      const efforts = config.SETTINGS.find((d) => d.key === 'chatEffort').options.map((o) => o.value);
+      const prefs = { ...(s.prefs || {}) };
+      if ('mode' in body) {
+        if (body.mode && !modes.includes(body.mode)) return json(res, 400, { error: 'Unknown permission mode' });
+        if (body.mode === 'bypassPermissions' && config.get('permissionMode') !== 'bypassPermissions') return json(res, 400, { error: 'Bypass permissions can only be chosen in Settings, where it asks you to confirm' });
+        prefs.mode = body.mode || null;
+        if (s.sessionPerms) s.sessionPerms.mode = null; // an explicit choice replaces a remembered one
+      }
+      if ('model' in body) {
+        const m = String(body.model || '').trim();
+        if (m && !/^[\w.\-\[\]]{1,80}$/.test(m)) return json(res, 400, { error: 'That does not look like a model name' });
+        prefs.model = m || null;
+      }
+      if ('effort' in body) {
+        if (body.effort && !efforts.includes(body.effort)) return json(res, 400, { error: 'Unknown effort' });
+        prefs.effort = body.effort || null;
+      }
+      s.prefs = prefs;
+      store.save();
+      broadcast('session', s);
+      return json(res, 200, s);
+    }
+    if (method === 'POST' && action === 'rewind') {
+      const body = await readBody(req);
+      try {
+        const r = await runner.rewind(s.id, String(body.itemId || ''), { files: body.files !== false, conversation: body.conversation !== false });
+
+        return json(res, 200, r);
+      } catch (e) {
+        return json(res, 409, { error: e.message });
+      }
+    }
+    if (action === 'changes' || action === 'revert') {
+      // Everything changed since a point in the chat: its start, or before one of your messages.
+      const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req);
+      const since = String(q.since || 'base');
+      const item = since === 'base' ? null : s.transcript.find((t) => t.kind === 'user' && t.id === since);
+      const snap = since === 'base' ? s.baseSnapshot : item && item.snapshot;
+      const points = s.transcript.filter((t) => t.kind === 'user' && t.snapshot).map((t) => ({ id: t.id, text: P.short(t.text || 'Image', 80), at: t.at }));
+      if (!snap) return json(res, 400, { error: s.baseSnapshot || points.length ? 'No snapshot for that point' : 'Nothing to review yet: snapshots are taken before each turn in a git repository (Settings → Claude Code).', points });
+      try {
+        if (method === 'GET') return json(res, 200, { since, snapshotAt: snap.at, top: snap.top, points, ...(await snapshot.changes(snap)) });
+        if (runner.isRunning(s.id)) return json(res, 409, { error: 'Claude is working in this chat. Wait for the turn to end.' });
+        const file = String(q.file || '');
+        if (q.hunk === undefined || q.hunk === null) await snapshot.revertFile(snap, file);
+        else await snapshot.revertHunk(snap, file, Number(q.hunk), String(q.header || ''));
+        s.transcript.push({ kind: 'note', text: `You reverted ${q.hunk === undefined || q.hunk === null ? 'the changes to' : 'a change in'} ${file}.` });
+        store.save();
+        broadcast('session', s);
+
+        return json(res, 200, { ok: true });
+      } catch (e) {
+        return json(res, 409, { error: e.message });
+      }
+    }
     if (method === 'GET' && action === 'export.md') {
       const name = `chat-${String(s.number).padStart(4, '0')}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'export'}.md`;
       res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'no-store' });
@@ -521,6 +699,9 @@ async function api(req, res, url) {
       insights.stop(s.id);
       suggest.stop(s.id);
       terminal.close(s.id);
+      const snapsOf = (x) => [x.baseSnapshot, ...x.transcript.map((t) => t.snapshot)].filter(Boolean);
+      const others = new Set(store.sessions().filter((o) => o.id !== s.id).flatMap((o) => snapsOf(o).map((n) => n.commit)));
+      snapshot.release(snapsOf(s).filter((n) => !others.has(n.commit))).catch(() => {});
       store.remove(s.id);
       broadcast('removed', { id: s.id });
       return json(res, 200, { ok: true });
@@ -560,9 +741,18 @@ async function api(req, res, url) {
           return json(res, 202, { ok: true, model: config.get('insightsModel') });
         }
         else if (action === 'patch') {
-          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd'];
+          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd', 'tags', 'archived'];
           const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
           if (patch.status === 'closed') patch.closedAt = Date.now();
+          if ('tags' in patch) {
+            if (!Array.isArray(patch.tags)) return json(res, 400, { error: 'Tags must be a list' });
+            patch.tags = [...new Set(patch.tags.map((t) => String(t).trim().toLowerCase().replace(/\s+/g, '-').slice(0, 30)).filter(Boolean))].slice(0, 12);
+          }
+          if ('archived' in patch) {
+            patch.archived = !!patch.archived;
+            if (patch.archived && runner.isRunning(s.id)) return json(res, 409, { error: 'Stop the turn before archiving' });
+            patch.archivedAt = patch.archived ? Date.now() : null;
+          }
           store.update(s.id, patch);
           broadcast('session', s);
         } else return json(res, 404, { error: 'Unknown action' });
@@ -628,6 +818,7 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     process.exit(1);
   }
   store.load();
+  if (previewProxyPort()) previewStarted = preview.start(previewProxyPort(), HOST) && previewProxyPort();
   server.listen(PORT, HOST, () => {
     console.log(`Claude Code IDE on http://${HOST}:${PORT}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
     if (!isLoopback(HOST)) console.log('Traffic is plain HTTP. Reach it over a VPN (for example Tailscale), an SSH tunnel or an HTTPS proxy, not the open internet.');
@@ -642,6 +833,12 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+}
+
+// The preview proxy runs only when the IDE is reachable from other machines (with a password).
+function previewProxyPort() {
+  if (isLoopback(HOST) || !auth.enabled()) return null;
+  return PREVIEW_PORT || PORT + 1;
 }
 
 module.exports = { server, hostName, isLoopback };
