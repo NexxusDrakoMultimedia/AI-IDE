@@ -16,7 +16,7 @@ A multi-session workspace for Claude Code, in the browser. Run many Claude Code 
 
 ## Download
 
-Every CI run builds single-file executables for **Linux (x64)** and **Windows (x64)**: open the run under *Actions*, then *Artifacts*. Pushing a tag such as `v0.2.0` also publishes them as a GitHub release. Each one has Node and the whole IDE inside it, so the machine needs no Node, only the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in (and `git` for the git features).
+Every CI run builds single-file executables for **Linux (x64)** and **Windows (x64)**: open the run under *Actions*, then *Artifacts*. Releases are on the repository's *Releases* page; what changed in each is in [CHANGELOG.md](CHANGELOG.md). Each one has Node and the whole IDE inside it, so the machine needs no Node, only the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in (and `git` for the git features).
 
 - **Linux:** unpack, then run `./claude-code-ide`.
 - **Windows:** unzip, then double-click `claude-code-ide.exe`. Windows SmartScreen may warn because the file isn't code-signed: choose *More info* → *Run anyway*. Install [Git for Windows](https://git-scm.com/download/win) for the terminal (it runs commands with Git Bash, as Claude Code does) and the git features. A `claude` installed with npm (`claude.cmd`) or the native installer (`claude.exe`) both work.
@@ -236,6 +236,15 @@ To use the IDE from a phone or another computer:
 3. Open `http://<this computer's address>:4317` on the other device and log in. On a phone you can add it to the home screen.
 
 With a password set, every page and API call needs a login cookie (HttpOnly, SameSite=Strict, 30 days), so the server answers any host name. Password checks run one at a time per address, and each wrong guess makes the next answer slower (up to 5 seconds), so guessing is slow but nobody can lock you out. Changing the password logs out every other browser. Traffic is plain HTTP, so use this over a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy, never the open internet.
+
+## Releasing
+
+Versions follow [Semantic Versioning](https://semver.org/) and changes are recorded in [CHANGELOG.md](CHANGELOG.md) in the [Keep a Changelog](https://keepachangelog.com/) format. To release:
+
+1. Move the *Unreleased* entries into a new `## [x.y.z] - YYYY-MM-DD` section, add its link at the bottom, and set `"version"` in `package.json` to `x.y.z`.
+2. Merge that to `main`, then tag the merge commit `vx.y.z` and push the tag.
+
+CI then builds and tests both executables and publishes them as a GitHub release, with the version's changelog section as its notes (`scripts/release-notes.js`). It refuses a tag that is not a version, does not match `package.json`, or has no dated changelog section. A version with a suffix such as `-rc.1` is published as a pre-release.
 
 ## Tests
 
