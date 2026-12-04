@@ -113,7 +113,13 @@ test('protect: gitignore-style patterns, absolute rules, ask or deny per turn', 
   assert.deepStrictEqual(m(['infra/a/b.tf', 'infra.txt'], ['infra/']), ['infra/a/b.tf'], 'trailing slash: the folder');
   assert.deepStrictEqual(m(['a/x.lock', 'a/b/x.lock'], ['a/*.lock']), ['a/x.lock'], '* stays in one folder');
   assert.strictEqual(protect.clean('../x'), null);
-  assert.strictEqual(protect.clean('/abs'), null);
+  assert.strictEqual(protect.clean('/migrations'), '/migrations', 'a leading slash anchors, as in gitignore');
+  assert.strictEqual(protect.clean('//server/x'), null);
+  assert.strictEqual(protect.clean('/C:/x'), null);
+  assert.deepStrictEqual(m(['migrations/1.sql', 'db/migrations/1.sql'], ['/migrations']), ['migrations/1.sql'], 'leading slash: only at the top');
+  assert.deepStrictEqual(m(['src/a.js', 'packages/web/src/a.js'], ['src/**']), ['src/a.js'], 'dir/** is anchored');
+  assert.strictEqual(protect.absRule('/r', '/migrations/'), 'Edit(//r/migrations/**)');
+  assert.strictEqual(protect.absRule('/r', 'src/**'), 'Edit(//r/src/**)');
   assert.strictEqual(protect.clean('C:/x'), null);
   assert.strictEqual(protect.clean('a(b)'), null, 'no parentheses: they would end the rule');
   assert.strictEqual(protect.clean('.\\src\\x'), 'src/x');
@@ -295,6 +301,25 @@ test('follow-ups: wait for the turn, keep order, pause on a stop, resume', async
   assert.strictEqual(s.transcript.filter((t) => t.kind === 'user').pop().text, 'plain later');
 });
 
+test('follow-ups: an old watchdog card the user moved past does not pause the queue', async () => {
+  const dir = path.join(tmp, 'fupwd');
+  repo(dir);
+  const s = store.create({ cwd: dir });
+  s.transcript.push({ kind: 'watchdog', reason: 'old', at: Date.now() - 60e3 }, { kind: 'user', text: 'moved on', at: Date.now() });
+  s.status = 'ready';
+  s.followups = [{ id: 'f1', text: 'plain next', when: 'turn', at: Date.now() }];
+  await followups.turnEnded(s, {});
+  assert.ok(!s.followupsPaused);
+  await until(() => s.transcript.some((t) => t.kind === 'user' && t.text === 'plain next'));
+  await done(s);
+  // A card from this turn does pause it.
+  s.transcript.push({ kind: 'watchdog', reason: 'new', at: Date.now() });
+  s.followups = [{ id: 'f2', text: 'plain later', when: 'turn', at: Date.now() }];
+  await followups.turnEnded(s, {});
+  assert.strictEqual(s.followupsPaused, 'The watchdog stopped the turn');
+  followups.clear(s);
+});
+
 test('follow-ups after the checks: sent once they pass, paused when they fail', { skip: !require('../lib/platform').bash() && 'needs bash for the checks command' }, async () => {
   const dir = path.join(tmp, 'fupchecks');
   repo(dir);
@@ -337,6 +362,11 @@ test('digest: what each chat did since a time, problems first; unread', () => {
   const s = { transcript: [{ kind: 'note', ts: 5 }, { kind: 'note' }, { kind: 'note' }] };
   digest.stamp(s, 99);
   assert.deepStrictEqual(s.transcript.map((t) => t.ts), [5, 99, 99]);
+  // A note pushed just before an item with its own fresh `at` still gets a time; an old `at` stops.
+  const now = Date.now();
+  const w = { transcript: [{ kind: 'note', text: 'seen' }, { kind: 'user', at: now - 3600e3 }, { kind: 'note', text: 'Stopped by watchdog: x' }, { kind: 'watchdog', at: now }] };
+  digest.stamp(w, now);
+  assert.deepStrictEqual(w.transcript.map((t) => t.ts), [undefined, undefined, now, undefined]);
   assert.strictEqual(digest.unread({ endedAt: 10, seenAt: 5 }), true);
   assert.strictEqual(digest.unread({ endedAt: 10, seenAt: 20 }), false);
 });
@@ -351,6 +381,9 @@ test('handoff: quoted, fenced, redacted and labelled', () => {
   const d = handoff.build(s, { kind: 'item', index: 1 });
   assert.ok(d.includes('```diff\na.js\n+ k=[redacted]'));
   assert.ok(handoff.build(s, { kind: 'checks' }).includes('the checks output (`npm test`, fail)'));
+  const tok = handoff.build({ ...s, checks: { ...s.checks, command: `AWS_KEY=${AWS} npm test` } }, { kind: 'checks' });
+  assert.ok(!tok.includes(AWS), 'the label is redacted too');
+  assert.ok(handoff.build(s, { kind: 'text', text: 'z'.repeat(60_000) }, 'n'.repeat(9000)).length <= 20_000, 'fits a follow-up');
   assert.ok(handoff.build(s, { kind: 'review' }).includes('- bug a.js:3 — T: D'));
   assert.ok(handoff.build(s, { kind: 'text', text: 'picked' }).includes('a selection'));
   assert.throws(() => handoff.build(s, { kind: 'item', index: 2 }), /cannot be sent/);
@@ -395,12 +428,16 @@ test('second review: notes from the model, tied to the tree; send to Claude; dis
 /* ---------- PR comments, issues ---------- */
 test('pr: review threads keep "sent" until someone answers; Closes #N; the message', () => {
   const json = (nodes) => ({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } });
-  const node = (at) => ({ id: 'T1', isResolved: false, path: 'a.js', line: 4, comments: { nodes: [{ databaseId: 1, author: { login: 'rev' }, body: 'Hm', createdAt: new Date(at).toISOString() }] } });
+  const c1 = { databaseId: 1, author: { login: 'rev' }, body: 'Hm', createdAt: new Date(1000).toISOString() };
+  const node = (at, more = []) => ({ id: 'T1', isResolved: false, path: 'a.js', line: 4, comments: { nodes: [{ ...c1, createdAt: new Date(at).toISOString() }, ...more] } });
   const t1 = prlib.threadsFrom(json([node(1000)]));
   assert.strictEqual(t1[0].sentAt, null);
   t1[0].sentAt = 5000;
   assert.strictEqual(prlib.threadsFrom(json([node(1000)]), t1)[0].sentAt, 5000, 'no new comment: still sent');
-  assert.strictEqual(prlib.threadsFrom(json([node(9000)]), t1)[0].sentAt, null, 'a newer comment: new again');
+  assert.strictEqual(prlib.threadsFrom(json([node(1000, [{ databaseId: 2, author: { login: 'rev' }, body: 'And?', createdAt: new Date(9000).toISOString() }])]), t1)[0].sentAt, null, 'a newer comment: new again');
+  // Your own reply from here is known by id, so a clock ahead of yours does not unsend it.
+  const mine = [{ ...t1[0], comments: [...t1[0].comments, { id: 3, author: 'you', body: 'Done', at: 4000 }] }];
+  assert.strictEqual(prlib.threadsFrom(json([node(1000, [{ databaseId: 3, author: { login: 'me' }, body: 'Done', createdAt: new Date(9000).toISOString() }])]), mine)[0].sentAt, 5000, 'your own reply: still sent');
   const s = { issue: { number: 7 }, pr: { url: 'https://github.com/o/r/pull/1' } };
   assert.strictEqual(prlib.withCloses(s, 'Body'), 'Body\n\nCloses #7');
   assert.strictEqual(prlib.withCloses(s, 'Fixes #7 properly'), 'Fixes #7 properly');
@@ -430,6 +467,11 @@ test('issues: list and view through gh; the first message quotes the issue', { s
   assert.ok(m.startsWith('Keep it small.\n\nWork on GitHub issue #7: Crash on empty input'));
   assert.ok(m.includes('<issue>') && m.includes('@bob:\nSame here.'));
   assert.ok(!m.includes(AWS), 'secrets in the issue are masked');
+  // A long issue and discussion still fit one task, keeping the newest comments.
+  const long = { number: 1, title: 'T'.repeat(1000), url: '', labels: [], body: 'b'.repeat(50_000), comments: Array.from({ length: 10 }, (_, k) => ({ author: `u${k}`, body: `${k}`.repeat(5000) })) };
+  const lm = issues.message(long, { prefix: 'p'.repeat(30_000) });
+  assert.ok(lm.length < 20_000, String(lm.length));
+  assert.ok(lm.includes('@u9:') && lm.includes('</comments>'));
   await assert.rejects(issues.view(dir, 404), /Could not resolve/);
   await assert.rejects(issues.view(dir, 'x'), /not an issue number/);
 });
@@ -528,9 +570,19 @@ test('HTTP: presence, digest, seen, follow-ups, handoff, persona, review, protec
     assert.strictEqual(q.body.queued, true);
     assert.strictEqual(to.followups.length, 1);
     assert.strictEqual((await post(`sessions/${s.id}/handoff`, { to: s.id, source: { kind: 'text', text: 'x' } })).status, 409);
-    followups.clear(to);
-    runner.stop(to.id);
+    // The biggest handoff still fits a follow-up.
+    const big = await post(`sessions/${s.id}/handoff`, { to: to.id, source: { kind: 'text', text: 'y'.repeat(50_000) }, note: 'n'.repeat(5000) });
+    assert.strictEqual(big.body.queued, true, JSON.stringify(big.body));
+    followups.remove(to, to.followups[1].id);
+    // Stop everything pauses the queue: the stopped turn does not send the next follow-up.
+    const sa = await post('stop-all', {});
+    assert.strictEqual(sa.status, 200);
     await done(to);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.strictEqual(to.followupsPaused, 'Stopped by Stop everything');
+    assert.strictEqual(to.followups.length, 1);
+    assert.ok(!to.transcript.some((t) => t.kind === 'user' && /a selection/.test(t.text)), 'nothing sent after the stop');
+    followups.clear(to);
 
     // Merge gates: a protected path, then the second review's blocking verdict.
     const w = store.create({ cwd: dir, title: 'wt' });
@@ -555,9 +607,19 @@ test('HTTP: presence, digest, seen, follow-ups, handoff, persona, review, protec
     config.update({ reviewBeforeMerge: false });
     const merged = await post(`sessions/${w.id}/worktree`, { action: 'merge', force: { protected: true } });
     assert.strictEqual(merged.status, 200);
+    // Moving a protected file away counts as changing it (no rename detection).
+    const mv = store.create({ cwd: dir, title: 'mv' });
+    mv.worktree = await worktree.create(dir, mv.number, 'mv');
+    mv.cwd = mv.worktree.path;
+    fs.mkdirSync(path.join(mv.cwd, 'old'));
+    fs.renameSync(path.join(mv.cwd, '.github', 'workflows', 'ci.yml'), path.join(mv.cwd, 'old', 'ci.yml'));
+    await gitlib.commit(mv.cwd, 'move ci', { force: true });
+    const g4 = await post(`sessions/${mv.id}/worktree`, { action: 'merge', force: { overlap: true } });
+    assert.strictEqual(g4.body.code, 'protected', JSON.stringify(g4.body));
+    assert.ok(g4.body.protected.some((x) => x.file === '.github/workflows/ci.yml'));
 
     // Repository protect list through repo-config.
-    assert.strictEqual((await post('repo-config', { cwd: dir, protect: 'infra/**\n/abs' })).status, 400);
+    assert.strictEqual((await post('repo-config', { cwd: dir, protect: 'infra/**\n../abs' })).status, 400);
     assert.strictEqual((await post('repo-config', { cwd: dir, protect: 'infra/**' })).status, 200);
     assert.deepStrictEqual(repoconf.get(await repoconf.mainTop(dir)).protect, ['infra/**']);
     assert.ok((await get(`repo-config?cwd=${encodeURIComponent(dir)}`)).body.protectDefaults.includes('CLAUDE.md'));

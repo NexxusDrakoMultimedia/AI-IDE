@@ -97,6 +97,11 @@ const changed = (s) => broadcast('session', s);
 setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
 checks.init({ send: (id, text) => runner.send(id, text), changed, done: (s) => followups.checksDone(s) });
 followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s) });
+// A queue left from before a restart has no turn end or checks run left to send it: pause it
+// with the reason, so the panel offers Resume.
+for (const s of store.sessions()) {
+  if (followups.list(s).length && !s.followupsPaused) s.followupsPaused = 'The IDE restarted; resume to send';
+}
 review.init({ changed, send: (id, text) => runner.send(id, text) });
 alerts.init({ port: PORT, host: HOST });
 // A new chat's first message: worktree setup first (messages wait for it), then the turn.
@@ -1127,6 +1132,9 @@ async function stopEverything({ clearGrants = false } = {}) {
   const note = 'Stopped by Stop everything';
   // Hold the batches first, so a stopped turn does not start the next queued task.
   const held = batch.holdAll().map((s) => ({ id: s.id, number: s.number, title: s.title }));
+  // And pause queued follow-ups, so a stopped turn does not send the next one.
+  for (const s of store.sessions()) if (followups.list(s).length && !s.followupsPaused) s.followupsPaused = note;
+  store.save();
   const ids = runner.stopAll({ note });
   const stopped = ids.map((id) => store.get(id)).filter(Boolean).map((s) => ({ id: s.id, number: s.number, title: s.title }));
   const other = [];
@@ -1334,7 +1342,7 @@ async function worktreeAction(s, body) {
       if (o && o.length) throw gateError(`Chat ${o.map((x) => String(x.number).padStart(4, '0')).join(', ')} also edited ${[...new Set(o.flatMap((x) => x.files))].slice(0, 5).join(', ')}. Merge anyway?`, 'overlap', { overlaps: o });
     }
     if (!force.protected && s.worktree.baseBranch) {
-      const names = await gitlib.gitx(s.worktree.base, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
+      const names = await gitlib.gitx(s.worktree.base, ['-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', '-z', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
       const hits = names.ok ? protect.matching(names.out.split('\0').filter(Boolean), protect.patternsFor(await repoconf.mainTop(s.worktree.base))) : [];
       if (hits.length) throw gateError(`This merge changes protected paths: ${hits.slice(0, 6).map((h) => h.file).join(', ')}${hits.length > 6 ? ` and ${hits.length - 6} more` : ''}. Check those changes. Merge anyway?`, 'protected', { protected: hits.slice(0, 50) });
     }

@@ -32,7 +32,7 @@
     if (st.editor === 'custom') {
       const tpl = String(st.editorUrl || '');
       if (!tpl.includes('{path}') || /^\s*(javascript|data|vbscript):/i.test(tpl)) return null;
-      return tpl.replace(/\{path\}/g, encodeURI(path)).replace(/\{line\}/g, String(l));
+      return tpl.replace(/\{path\}/g, () => encodeURI(path)).replace(/\{line\}/g, () => String(l));
     }
     const scheme = { vscode: 'vscode', cursor: 'cursor', windsurf: 'windsurf' }[st.editor];
     if (scheme) {
@@ -75,6 +75,7 @@
   }
   // `last`: when a tab was last visible, read before this tab's own heartbeat moves it.
   async function maybeCatchUp(last) {
+    if (last && Date.now() - last >= AWAY_MS) f4.awaySince = last; // for the palette's "Since you left"
     if (!last || Date.now() - last < AWAY_MS || f4.catchupShownFor === last) return;
     f4.catchupShownFor = last;
     let d;
@@ -330,7 +331,10 @@
     const list = (s && s.followups) || [];
     box.hidden = !s || (!list.length && !s.followupsPaused);
     $('later').hidden = !s || !!s.demo;
-    if (box.hidden) return (box.innerHTML = '');
+    if (box.hidden) {
+      box.dataset.sig = '';
+      return (box.innerHTML = '');
+    }
     const sig = JSON.stringify([s.id, list, s.followupsPaused]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -354,6 +358,7 @@
     const text = $('input').value.trim();
     if (!s) return;
     if (!text) return toast('Type the message to send later');
+    if (ui.attachments.length) return toast('A follow-up cannot carry images yet: send it now, or remove the images first');
     try {
       await api(`sessions/${s.id}/followups`, { body: { action: 'add', text, when } });
       $('input').value = '';
@@ -379,6 +384,9 @@
     $('isError').textContent = '';
     const q = new URLSearchParams({ cwd: $('isCwd').value.trim(), q: $('isQ').value.trim(), label: $('isLabel').value.trim() });
     if (!q.get('cwd')) q.delete('cwd');
+    // Picks belong to one repository: a search in another folder starts over.
+    if (f4.issues.cwd !== q.get('cwd')) f4.issues.sel = new Set();
+    f4.issues.cwd = q.get('cwd');
     try {
       f4.issues.list = (await api(`issues?${q}`)).issues;
     } catch (e) {
@@ -475,8 +483,8 @@
     let h = item0(t, i);
     const s = ui.sessions.get(ui.active);
     const ho = s && !s.demo ? `<button class="ho-btn" data-handoff="${i}" title="Send to another chat">↪</button>` : '';
-    if (t.kind === 'assistant' && !t.live) h = h.replace(/<\/div>$/, `${claimsHtml(t, i)}${ho}</div>`);
-    else if (t.kind === 'diff' && s) h = h.replace(' ⧉</span>', ` ⧉${edLink(joinAbs(chatDir(s), t.file))}</span>`).replace(/<\/div>$/, `${ho}</div>`);
+    if (t.kind === 'assistant' && !t.live) h = h.replace(/<\/div>$/, () => `${claimsHtml(t, i)}${ho}</div>`);
+    else if (t.kind === 'diff' && s) h = h.replace(' ⧉</span>', () => ` ⧉${edLink(joinAbs(chatDir(s), t.file))}</span>`).replace(/<\/div>$/, () => `${ho}</div>`);
     else if (t.kind === 'agent' && t.status !== 'running' && ho) h = `<div class="ho-wrap">${h}${ho}</div>`;
     return h;
   };
@@ -489,7 +497,7 @@
     if (fu) extra.push(`<span class="rb" title="${pl(fu, 'follow-up')} waiting${s.followupsPaused ? ` · paused: ${esc(s.followupsPaused)}` : ''}">⏱ ${fu}${s.followupsPaused ? ' ⏸' : ''}</span>`);
     if (s.review && s.review.state === 'done' && s.review.verdict === 'blocking') extra.push('<span class="rb rb-bad" title="The second review found blocking problems">🔍</span>');
     if (!extra.length) return h;
-    return h ? h.replace('<span class="rbs">', `<span class="rbs">${extra.join('')}`) : ` <span class="rbs">${extra.join('')}</span>`;
+    return h ? h.replace('<span class="rbs">', () => `<span class="rbs">${extra.join('')}`) : ` <span class="rbs">${extra.join('')}</span>`;
   };
   const headExtras30 = headExtras3;
   headExtras3 = function (s) {
@@ -539,8 +547,8 @@
   const paletteExtras0 = paletteExtras;
   paletteExtras = function (s) {
     const c = paletteExtras0(s);
-    const last = Number(localStorage.getItem('lastHere')) || Date.now() - 8 * 3600e3;
-    c.push({ label: 'Since you left…', hint: 'what every chat did', run: () => openDigest(Math.min(last, Date.now() - 3600e3)) });
+    // lastHere moves every 30 seconds while the tab is open: use when you came back instead.
+    c.push({ label: 'Since you left…', hint: 'what every chat did', run: () => openDigest(Math.min(f4.awaySince || Date.now(), Date.now() - 3600e3)) });
     c.push({ label: 'Wrap up the day…', hint: 'worktrees: merge, push, clean up', run: openWrapup });
     c.push({ label: 'Start chats from GitHub issues…', run: () => openIssues() });
     if (s && !s.demo) {
