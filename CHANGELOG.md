@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- AGENTS.md (with CLAUDE.md pointing to it), CONTRIBUTING.md, CONTRIBUTORS.md, CODE_OF_CONDUCT.md, SECURITY.md, RELEASING.md and a pull request template.
+
+### Changed
+- The licence is stated as GPL-3.0-or-later in `package.json` and the README, matching the LICENSE file's terms.
+
 ### Fixed
 - Bundling and building the executable from a Windows checkout with CRLF line endings. A `.gitattributes` now checks text files out with LF on every OS.
 

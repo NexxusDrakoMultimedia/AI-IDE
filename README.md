@@ -239,12 +239,7 @@ With a password set, every page and API call needs a login cookie (HttpOnly, Sam
 
 ## Releasing
 
-Versions follow [Semantic Versioning](https://semver.org/) and changes are recorded in [CHANGELOG.md](CHANGELOG.md) in the [Keep a Changelog](https://keepachangelog.com/) format. To release:
-
-1. Move the *Unreleased* entries into a new `## [x.y.z] - YYYY-MM-DD` section, add its link at the bottom, and set `"version"` in `package.json` to `x.y.z`.
-2. Merge that to `main`, then tag the merge commit `vx.y.z` and push the tag.
-
-CI then builds and tests both executables and publishes them as a GitHub release, with the version's changelog section as its notes (`scripts/release-notes.js`). It refuses a tag that is not a version, does not match `package.json`, or has no dated changelog section. A version with a suffix such as `-rc.1` is published as a pre-release.
+Versions follow [Semantic Versioning](https://semver.org/) and changes are recorded in [CHANGELOG.md](CHANGELOG.md). Pushing a `v*` tag builds both executables and publishes them as a GitHub release; [RELEASING.md](RELEASING.md) has the steps.
 
 ## Tests
 
@@ -255,3 +250,19 @@ npm test
 The tests use a stand-in for the CLI (`test/fixtures/fake-claude.js`) and temporary git repositories, so they need `git` but not Claude Code or an account. `test/package.test.js` starts the bundled app as its own process and checks the page, a chat turn, the terminal and the data folder; with `IDE_EXE=dist/claude-code-ide` it runs the same checks against a built executable.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the tests on Linux (Node 20 and 22) and Windows (Node 22) for every push and pull request, then builds the Linux and Windows executables, runs `test/package.test.js` against each, and uploads them as artifacts. On a `v*` tag it publishes them as a release.
+
+## Contributing
+
+Bug reports, fixes and ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) first, and report security problems privately as [SECURITY.md](SECURITY.md) explains. [AGENTS.md](AGENTS.md) is the guide for AI coding agents, and a quick orientation for people too. Everyone who has helped is listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
+## Licence
+
+Copyright © 2026 Nexxus Drako Multimedia.
+
+Claude Code IDE is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for details.
+
+Claude Code IDE is an independent project, not made or endorsed by Anthropic.
+
+---
+
+Made on stolen Jagera and Turrbal land. Sovereignty never ceded. Always was, always will be Aboriginal land.
