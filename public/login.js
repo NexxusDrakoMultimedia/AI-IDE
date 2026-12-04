@@ -2,7 +2,11 @@
 // Only same-site paths are allowed as the page to return to.
 function nextPath() {
   const n = new URLSearchParams(location.search).get('next') || '/';
-  return n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') ? n : '/';
+  try {
+    const u = new URL(n, location.origin);
+    if (u.origin === location.origin) return u.pathname + u.search + u.hash;
+  } catch {}
+  return '/';
 }
 fetch('/api/auth')
   .then((r) => r.json())

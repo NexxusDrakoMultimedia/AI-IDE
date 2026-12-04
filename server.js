@@ -28,7 +28,15 @@ const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript
 const clients = new Set();
 function broadcast(type, data) {
   const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) res.write(msg);
+  for (const res of clients) {
+    // A browser that was logged out (or lost its login to a password change) stops getting updates.
+    if (auth.enabled() && !auth.validKey(res.authKey)) {
+      clients.delete(res);
+      res.end();
+      continue;
+    }
+    res.write(msg);
+  }
 }
 runner.onChange((s) => broadcast('session', s));
 insights.onChange((s) => broadcast('session', s));
@@ -68,13 +76,17 @@ async function repos() {
   const st = store.load();
   const byName = new Map((st.repos || []).map((r) => [r.name, { ...r }]));
   const live = new Map(); // top -> info
-  for (const s of store.sessions()) {
-    if (!s.cwd || !fs.existsSync(s.cwd) || (s.worktree && s.worktree.removed)) continue;
-    const info = await repoInfo(s.cwd);
+  const worktreeOwner = new Map(); // worktree folder -> session
+  for (const s of store.sessions()) if (s.worktree && !s.worktree.removed) worktreeOwner.set(s.worktree.path, s);
+  // One git lookup per folder, not per chat.
+  const dirs = [...new Set(store.sessions().filter((s) => !(s.worktree && s.worktree.removed)).map((s) => s.cwd))].filter((d) => d && fs.existsSync(d));
+  for (const dir of dirs) {
+    const info = await repoInfo(dir);
     if (!info || live.has(info.top) || !info.lastCommit) continue;
-    if (s.worktree && s.worktree.path === info.top) {
-      info.worktreeOf = { session: s.id, number: s.number, base: path.basename(s.worktree.base) };
-      info.name = `${info.worktreeOf.base} · ${String(s.number).padStart(4, '0')}`;
+    const owner = worktreeOwner.get(info.top);
+    if (owner) {
+      info.worktreeOf = { session: owner.id, number: owner.number, base: path.basename(owner.worktree.base) };
+      info.name = `${info.worktreeOf.base} · ${String(owner.number).padStart(4, '0')}`;
     }
     byName.delete(info.name);
     live.set(info.top, info);
@@ -85,9 +97,9 @@ async function repos() {
 // Git actions run only in repositories that a chat works in.
 async function knownRepo(p) {
   if (!p || typeof p !== 'string' || !path.isAbsolute(p)) return null;
-  for (const s of store.sessions()) {
-    if (!s.cwd || !fs.existsSync(s.cwd)) continue;
-    const top = await gitlib.git(s.cwd, ['rev-parse', '--show-toplevel']);
+  for (const cwd of new Set(store.sessions().map((s) => s.cwd))) {
+    if (!cwd || !fs.existsSync(cwd)) continue;
+    const top = await gitlib.git(cwd, ['rev-parse', '--show-toplevel']);
     if (top && path.resolve(top) === path.resolve(p)) return top;
   }
   return null;
@@ -210,20 +222,27 @@ async function api(req, res, url) {
   if (parts[0] === 'auth' && method === 'GET') return json(res, 200, { enabled: auth.enabled(), loggedIn: auth.enabled() && auth.isLoggedIn(req) });
   if (parts[0] === 'login' && method === 'POST') {
     const ip = req.socket.remoteAddress || '?';
-    if (auth.throttled(ip)) return json(res, 429, { error: 'Too many wrong passwords. Wait 15 minutes and try again.' });
-    const body = await readBody(req);
-    if (!auth.enabled()) return json(res, 400, { error: 'No password is set, so there is nothing to log in to' });
-    if (!auth.verify(body.password)) {
-      auth.failed(ip);
-      await new Promise((r) => setTimeout(r, 400));
-      return json(res, 401, { error: 'Wrong password' });
+    if (!auth.begin(ip)) return json(res, 429, { error: 'Another login attempt is still being checked. Try again in a moment.' });
+    try {
+      const body = await readBody(req, 10_000);
+      if (!auth.enabled()) return json(res, 400, { error: 'No password is set, so there is nothing to log in to' });
+      const ok = auth.verify(body.password);
+      await new Promise((r) => setTimeout(r, ok ? 0 : auth.delayFor(ip)));
+      if (!ok) {
+        auth.failed(ip);
+        return json(res, 401, { error: 'Wrong password' });
+      }
+      auth.succeeded(ip);
+      auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
+      return json(res, 200, { ok: true });
+    } finally {
+      auth.end(ip);
     }
-    auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
-    return json(res, 200, { ok: true });
   }
   if (parts[0] === 'logout' && method === 'POST') {
     auth.logout(req);
     auth.clearCookie(res);
+    broadcast('ping', {}); // closes this browser's event streams
     return json(res, 200, { ok: true });
   }
 
@@ -244,6 +263,7 @@ async function api(req, res, url) {
         // Everyone logs in again with the new password; this browser stays logged in.
         auth.logoutAll();
         if (auth.enabled()) auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
+        broadcast('ping', {}); // closes event streams of browsers that were logged out
       }
       const payload = settingsPayload();
       broadcast('settings', { machine: payload.machine, demo: config.get('demo'), client: payload.client });
@@ -340,6 +360,7 @@ async function api(req, res, url) {
   if (method === 'GET' && parts[0] === 'events') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
     res.write('retry: 2000\n\n');
+    res.authKey = auth.keyOf(req);
     clients.add(res);
     const ping = setInterval(() => res.write(': ping\n\n'), 20000);
     req.on('close', () => {
@@ -490,7 +511,13 @@ const server = http.createServer((req, res) => {
   } catch {
     return json(res, 400, { error: 'Bad URL' });
   }
-  if (auth.enabled() && !OPEN_PATHS.has(url.pathname) && !auth.isLoggedIn(req)) {
+  let allowed = true;
+  try {
+    allowed = !auth.enabled() || OPEN_PATHS.has(url.pathname) || auth.isLoggedIn(req);
+  } catch {
+    allowed = false; // fail closed
+  }
+  if (!allowed) {
     if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'Log in first', login: '/login.html' });
     res.writeHead(302, { Location: `/login.html?next=${encodeURIComponent(url.pathname + url.search)}`, 'Cache-Control': 'no-store' });
     return res.end();

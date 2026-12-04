@@ -101,7 +101,7 @@
 
   function row(d) {
     const st = S.status[d.key];
-    const reset = d.source === 'saved' ? `<button class="set-reset" data-reset="${d.key}" title="Go back to ${d.envSet ? 'the environment value' : 'the default'}">Reset</button>` : '';
+    const reset = d.source === 'saved' && d.type !== 'secret' ? `<button class="set-reset" data-reset="${d.key}" title="Go back to ${d.envSet ? 'the environment value' : 'the default'}">Reset</button>` : '';
     const note = st ? `<div class="set-status ${st.kind}">${esc(st.text)}</div>` : '';
     return `<div class="set-row ${d.launch ? 'launch' : ''}" id="row-${d.key}">
       <div class="set-label"><label for="f-${d.key}">${esc(d.label)}</label>${SOURCE[d.source](d)}${reset}

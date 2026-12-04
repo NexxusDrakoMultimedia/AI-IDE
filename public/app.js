@@ -181,7 +181,7 @@ function renderChat() {
   $('chatHead').innerHTML = `
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
       ${working ? '<button class="stop-btn" id="stopBtn">Stop esc</button>' : ''}</div>
-    <div class="chat-meta">${esc(s.repo)} · session ${num(s)}${s.model ? ' · ' + esc(s.model) : ''}</div>
+    <div class="chat-meta">${esc(s.repo)} · session ${num(s)}${s.model ? ' · ' + esc(s.model) : ''}${rememberedText(s)}</div>
     ${worktreeBar(s)}
     <div class="chat-meta">Context: ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)}) &nbsp; Cache: ${kTok(s.context.cacheReused || 0)} reused · ${kSmall(s.context.fresh || 0)} new · ${kSmall(s.context.out || 0)} out &nbsp; ${working ? 'Active now · cache warm' : 'Idle ' + dur(Date.now() - s.lastActivity)}${s.cost ? ` · est. $${s.cost.toFixed(2)}` : ''}</div>`;
 
@@ -203,6 +203,13 @@ function renderChat() {
   $('ctxLabel').textContent = `Context ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)})`;
   $('input').placeholder = working ? 'Claude is working. Type and press Return any time; it reads it next.' : `Message ${num(s)}: ${s.title}`;
 }
+function rememberedText(s) {
+  const r = s.sessionPerms;
+  if (!r) return '';
+  const bits = [r.mode === 'acceptEdits' ? 'accepting edits' : r.mode, ...(r.allow || []), ...(r.dirs || []).map((d) => `access to ${d}`)].filter(Boolean);
+  return bits.length ? ` · <span title="Chosen with Allow and remember">remembered: ${esc(bits.join(', '))}</span>` : '';
+}
+
 /* ---------- worktree bar ---------- */
 function worktreeBar(s) {
   const w = s.worktree;
@@ -513,12 +520,25 @@ async function gitAction(act, repoPath, btn) {
       toast(`Pushed ${r.branch} to ${r.remote}`);
     }
     if (act === 'pr') {
-      const r = await api(`git/pr?path=${encodeURIComponent(repoPath)}`);
-      if (!r.pushed) {
-        if (!confirm(`${r.branch} has commits that are not on the remote yet. Push it first, then open the pull request page?`)) return;
-        await api('git/push', { body: { path: repoPath } });
+      // Open the tab now, while the click still counts, or the browser blocks it as a popup.
+      const w = window.open('about:blank', '_blank');
+      try {
+        const r = await api(`git/pr?path=${encodeURIComponent(repoPath)}`);
+        if (!r.pushed) {
+          if (!confirm(`${r.branch} has commits that are not on the remote yet. Push it first, then open the pull request page?`)) {
+            if (w) w.close();
+            return;
+          }
+          await api('git/push', { body: { path: repoPath } });
+        }
+        if (w) {
+          w.opener = null;
+          w.location = r.url;
+        } else toast(`Open ${r.url} to create the pull request`);
+      } catch (e) {
+        if (w) w.close();
+        throw e;
       }
-      window.open(r.url, '_blank', 'noopener');
     }
   } catch (e) {
     toast(e.message);
@@ -594,7 +614,13 @@ async function enableNotifications() {
   const p = await Notification.requestPermission();
   updateNotifyChip();
   if (p === 'denied') toast('Notifications are blocked for this page. Allow them in your browser’s site settings.');
-  else if (p === 'granted') new Notification('Claude Code IDE', { body: 'Notifications are on.', tag: 'ide-test' });
+  else if (p === 'granted') {
+    try {
+      new Notification('Claude Code IDE', { body: 'Notifications are on.', tag: 'ide-test' });
+    } catch {
+      toast('Notifications are allowed, but this browser only shows them for installed apps.');
+    }
+  }
 }
 // Compare the old and new copy of a session and tell you what changed, if you are elsewhere.
 function notifyChange(prev, s) {
@@ -679,6 +705,7 @@ function openPalette() {
   if (!$('settings').hidden || document.querySelector('dialog[open]')) return;
   $('palette').hidden = false;
   $('palInput').value = '';
+  pal.sel = 0;
   renderPalette();
   $('palInput').focus();
 }
@@ -697,7 +724,6 @@ function renderPalette() {
   const list = q ? [...cmds.filter((c) => hit(c.label)), ...chats.filter((c) => hit(c.label + ' ' + c.hint))] : [...chats.slice(0, 6), ...cmds];
   pal.items = list.slice(0, 50);
   pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
-  if (!q) pal.sel = 0;
   $('palList').innerHTML = pal.items.length
     ? pal.items.map((it, i) => `<div class="pal-item ${i === pal.sel ? 'sel' : ''}" data-pal="${i}" role="option"><span class="pal-kind">${it.kind === 'chat' ? '💬' : '›'}</span><span class="pal-label">${esc(it.label)}</span>${it.hint ? `<span class="pal-hint">${esc(it.hint)}</span>` : ''}</div>`).join('')
     : '<div class="pal-empty">Nothing matches.</div>';
@@ -784,8 +810,10 @@ async function send() {
   const atts = ui.attachments;
   if ((!text && !atts.length) || !s) return;
   if (s.status === 'working') {
-    // Queue: delivered as soon as the current turn ends.
-    (ui.queue ||= {})[s.id] = [...(ui.queue[s.id] || []), { text, attachments: atts }];
+    // Queue: each queued message is sent as its own turn once the current one ends.
+    atts.forEach((a) => URL.revokeObjectURL(a.url)); // the queue keeps only the image data
+    (ui.queue ||= {})[s.id] = [...(ui.queue[s.id] || []), { text, attachments: atts.map((a) => ({ data: a.data })) }];
+    ui.attachments = [];
     clearComposer();
     toast(`Queued for ${num(s)}; sent when Claude finishes.`);
     return;
@@ -808,14 +836,17 @@ function clearComposer() {
   ui.attachments = [];
   renderAttachments();
 }
+// Send the oldest queued message; the rest wait for the turn it starts to end.
 function flushQueue(s) {
   const q = ui.queue && ui.queue[s.id];
-  if (s.status !== 'working' && q && q.length) {
-    delete ui.queue[s.id];
-    const text = q.map((x) => x.text).filter(Boolean).join('\n\n');
-    const images = q.flatMap((x) => x.attachments).map((a) => ({ data: a.data }));
-    api(`sessions/${s.id}/message`, { body: { text, images } }).catch((e) => toast(e.message));
-  }
+  if (s.status === 'working' || !q || !q.length) return;
+  const next = q.shift();
+  if (!q.length) delete ui.queue[s.id];
+  api(`sessions/${s.id}/message`, { body: { text: next.text, images: next.attachments } }).catch((e) => {
+    // Put it back so nothing typed is lost.
+    (ui.queue[s.id] ||= []).unshift(next);
+    toast(`Could not send the queued message to ${num(s)}: ${e.message}`);
+  });
 }
 
 /* ---------- pasted and dropped images ---------- */
@@ -1143,6 +1174,7 @@ function bind() {
       return $('palette').hidden ? openPalette() : closePalette();
     }
     if (!$('palette').hidden) return; // the palette has its own keys
+    if (document.querySelector('dialog[open]')) return; // Esc closes the dialog, nothing else
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       $('search').focus();
@@ -1173,7 +1205,6 @@ function connect() {
     const s = JSON.parse(e.data);
     const prev = ui.sessions.get(s.id);
     ui.sessions.set(s.id, s);
-    notifyChange(prev, s);
     if (prev && prev.status === 'working' && s.status !== 'working') {
       flushQueue(s);
       refreshRepos();
@@ -1187,6 +1218,9 @@ function connect() {
       renderChat();
       renderMiner();
     }
+    try {
+      notifyChange(prev, s);
+    } catch {} // some browsers only allow notifications from a service worker
   });
   es.addEventListener('settings', (e) => {
     const d = JSON.parse(e.data);

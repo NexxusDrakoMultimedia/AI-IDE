@@ -52,8 +52,34 @@ test('logging in sets a cookie that opens everything, from any host name', async
   assert.strictEqual((await fetch(base + '/api/state', { headers: { cookie: c } })).status, 401);
 });
 
-test('guessing is throttled', async () => {
-  let last;
-  for (let i = 0; i < 11; i++) last = await post('/api/login', { password: `guess${i}` });
-  assert.strictEqual(last.status, 429);
+test('guesses from one address run one at a time, and a correct password still works', async () => {
+  const all = await Promise.all([1, 2, 3].map((i) => post('/api/login', { password: `guess${i}` })));
+  const codes = all.map((r) => r.status).sort();
+  assert.deepStrictEqual(codes, [401, 429, 429]);
+  // Failures slow the next answer but never lock the owner out.
+  for (let i = 0; i < 3; i++) await post('/api/login', { password: `again${i}` });
+  assert.ok(auth.delayFor('::ffff:127.0.0.1') >= 1200 || auth.delayFor('127.0.0.1') >= 1200);
+  const ok = await post('/api/login', { password: 'correct horse battery' });
+  assert.strictEqual(ok.status, 200);
+});
+
+test('a malformed login cookie is refused without crashing the server', async () => {
+  const r = await fetch(base + '/', { redirect: 'manual', headers: { cookie: 'ide_auth=%' } });
+  assert.strictEqual(r.status, 302);
+  assert.strictEqual((await fetch(base + '/api/auth', { headers: { cookie: 'ide_auth=%E0%A4%A' } })).status, 200);
+});
+
+test('logging out closes that browser\'s event stream', async () => {
+  const c = (await post('/api/login', { password: 'correct horse battery' })).headers.get('set-cookie').split(';')[0];
+  const ctrl = new AbortController();
+  const res = await fetch(base + '/api/events', { headers: { cookie: c }, signal: ctrl.signal });
+  assert.strictEqual(res.status, 200);
+  const reader = res.body.getReader();
+  await reader.read(); // retry line
+  await post('/api/logout', {}, { cookie: c });
+  const deadline = Date.now() + 3000;
+  let done = false;
+  while (!done && Date.now() < deadline) done = (await reader.read()).done;
+  assert.ok(done, 'stream ended');
+  ctrl.abort();
 });
