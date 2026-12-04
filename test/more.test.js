@@ -46,7 +46,8 @@ test('replies stream in, a message sent mid-turn is read in the same process, us
   fs.mkdirSync(dir);
   const s = store.create({ cwd: dir });
   runner.send(s.id, 'plain first');
-  const live = await until(() => s.transcript.find((t) => t.kind === 'assistant' && t.live));
+  // The reply streams in two pieces; wait until both have arrived.
+  const live = await until(() => s.transcript.find((t) => t.kind === 'assistant' && t.live && t.text.length > 4));
   assert.match(live.text, /^echo: plain first/);
   runner.send(s.id, 'plain second'); // steers: goes into the running CLI
   const steer = s.transcript.find((t) => t.kind === 'user' && t.steer);
