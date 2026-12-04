@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
 ### Added
 - AGENTS.md (with CLAUDE.md pointing to it), CONTRIBUTING.md, CONTRIBUTORS.md, CODE_OF_CONDUCT.md, SECURITY.md, RELEASING.md and a pull request template.
 
@@ -96,5 +98,6 @@ The first release: a browser workspace for running many Claude Code chats at onc
 - A Host allowlist against DNS rebinding. Writes must be JSON from the IDE's own origin.
 - Approval links and share links are the only pages that work without logging in, and only a hash of each link's token is stored.
 
-[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/releases/tag/v0.1.0
