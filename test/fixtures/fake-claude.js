@@ -12,6 +12,32 @@ if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
   process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) + '\n');
   process.exit(0);
 }
+// One-shot --json-schema calls (second review, PR drafts, insights): read the prompt from stdin
+// and answer with structured_output. A review of a diff that contains BLOCKME is blocking.
+if (process.argv.includes('--json-schema')) {
+  const schema = JSON.parse(process.argv[process.argv.indexOf('--json-schema') + 1]);
+  let prompt = '';
+  process.stdin.on('data', (c) => (prompt += c));
+  process.stdin.on('end', () => {
+    if (process.env.FAKE_ARGS_FILE) require('fs').appendFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(['json-schema', prompt.slice(0, 2000)]) + '\n');
+    let data;
+    if (schema.properties && schema.properties.verdict) {
+      const file = (/^=== (\S+)/m.exec(prompt) || [])[1] || 'unknown';
+      data = /BLOCKME/.test(prompt)
+        ? { verdict: 'blocking', summary: 'It deletes the user table.', notes: [{ file, line: 1, severity: 'bug', title: 'Drops data', detail: 'BLOCKME removes everything.' }, { file, severity: 'nit', title: 'Naming', detail: 'Rename it.' }] }
+        : { verdict: 'looks-good', summary: 'Matches the request.', notes: [] };
+    } else {
+      data = {};
+      for (const [k, v] of Object.entries(schema.properties || {})) data[k] = v.type === 'array' ? [] : v.type === 'boolean' ? false : v.type === 'integer' || v.type === 'number' ? 0 : `fake ${k}`;
+    }
+    const delay = Number(process.env.FAKE_JSON_DELAY || 0);
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, structured_output: data, total_cost_usd: 0.002 }));
+      process.exit(0);
+    }, delay);
+  });
+  return;
+}
 const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -50,6 +76,21 @@ function next() {
     require('fs').writeFileSync(require('path').join(process.cwd(), edit[1]), edit[2] + '\n');
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tw' + turns, name: 'Write', input: { file_path: process.cwd() + '/' + edit[1], content: edit[2] } }] } });
     return result(`wrote ${edit[1]}`);
+  }
+  // "claim:pass|fail|none|stale" runs npm test (or not) and then says the tests pass.
+  const claim = /claim:(pass|fail|none|stale)/.exec(text);
+  if (claim) {
+    const k = claim[1];
+    if (k !== 'none') {
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'cb' + turns, name: 'Bash', input: { command: 'npm test' } }] } });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'cb' + turns, is_error: k === 'fail', content: k === 'fail' ? 'FAIL test/a.test.js\n1 failed' : '# pass 12\n# fail 0' }] } });
+    }
+    if (k === 'stale') {
+      require('fs').writeFileSync(require('path').join(process.cwd(), 'late.txt'), 'late\n');
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'cw' + turns, name: 'Write', input: { file_path: process.cwd() + '/late.txt', content: 'late' } }] } });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'cw' + turns, content: 'ok' }] } });
+    }
+    return result('Done. All tests pass.');
   }
   // "loop:N" runs the same Bash command N times, slowly, for the watchdog.
   const loop = /loop:(\d+)/.exec(text);

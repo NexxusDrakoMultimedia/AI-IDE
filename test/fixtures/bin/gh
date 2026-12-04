@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+'use strict';
+// Stands in for the GitHub CLI in tests: issues, review threads and their mutations.
+// FAKE_GH_LOG appends each call's arguments as a JSON line.
+const a = process.argv.slice(2);
+if (process.env.FAKE_GH_LOG) require('fs').appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(a) + '\n');
+const out = (o) => process.stdout.write(JSON.stringify(o));
+if (a[0] === '--version') {
+  process.stdout.write('gh version 9.9.9\n');
+} else if (a[0] === 'issue' && a[1] === 'list') {
+  out([
+    { number: 7, title: 'Crash on empty input', labels: [{ name: 'bug' }], updatedAt: '2026-12-01T10:00:00Z', url: 'https://github.com/o/r/issues/7', author: { login: 'ann' }, comments: [{}, {}] },
+    { number: 9, title: 'Add --json flag', labels: [], updatedAt: '2026-12-02T10:00:00Z', url: 'https://github.com/o/r/issues/9', author: { login: 'bob' }, comments: [] },
+  ]);
+} else if (a[0] === 'issue' && a[1] === 'view') {
+  const n = Number(a[2]);
+  if (n === 404) {
+    process.stderr.write('GraphQL: Could not resolve to an issue\n');
+    process.exit(1);
+  }
+  out({ number: n, title: n === 7 ? 'Crash on empty input' : 'Add --json flag', body: 'Steps: run it with no input.\nKey: AKIA' + 'ABCDEFGHIJKLMNOP', url: `https://github.com/o/r/issues/${n}`, labels: [{ name: 'bug' }], author: { login: 'ann' }, comments: [{ author: { login: 'bob' }, body: 'Same here.' }] });
+} else if (a[0] === 'api' && a[1] === 'graphql') {
+  const q = (a.find((x) => x.startsWith('query=')) || '').slice(6);
+  if (/mutation/.test(q)) out({ data: {} });
+  else
+    out({
+      data: { repository: { pullRequest: { reviewThreads: { nodes: [
+        { id: 'T1', isResolved: false, isOutdated: false, path: 'a.js', line: 2, comments: { nodes: [{ databaseId: 11, author: { login: 'rev' }, body: 'Off by one here.', createdAt: '2026-12-03T10:00:00Z', url: 'https://github.com/o/r/pull/1#discussion_r11' }] } },
+        { id: 'T2', isResolved: true, isOutdated: false, path: 'b.js', line: 1, comments: { nodes: [{ databaseId: 12, author: { login: 'rev' }, body: 'Fine.', createdAt: '2026-12-03T10:00:00Z' }] } },
+      ] } } } },
+    });
+} else {
+  process.stderr.write(`fake gh: unsupported ${a.join(' ')}\n`);
+  process.exit(1);
+}

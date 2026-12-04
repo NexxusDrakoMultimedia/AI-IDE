@@ -70,6 +70,7 @@
       if (S.group === 'ccfiles') html += '<div data-mount="ccfiles"></div>';
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
       if (S.group === 'server') html += dataActionsHtml();
+      if (S.group === 'alerts') html += `<div class="set-row"><div class="set-label"><label>Test</label><p>Send a sample alert to the address above, to check it arrives.</p></div><div class="set-control"><button class="set-btn" data-test-alert>Send a test alert</button></div></div>`;
     }
     // Keep focus, caret and anything typed but not yet saved across the rebuild.
     const a = document.activeElement;
@@ -129,6 +130,7 @@
         workspace: '<p class="set-intro">How chats are listed and started.</p>' + scheduledHtml(),
         server: '<p class="set-intro">These are read when the server starts. Change them with environment variables and restart.</p>',
         remote: remoteIntro(),
+        alerts: '<p class="set-intro">Alerts on your phone or in a chat app when a chat finishes, needs an approval or stops, while you are away. Each alert links back to the chat. The text has secrets masked, but it still leaves this computer: use a private topic or webhook.</p>',
       }[group] || ''
     );
   }
@@ -354,6 +356,18 @@
     if (t.matches('[data-logout]')) {
       await api('logout', { body: {} }).catch(() => {});
       location.href = '/login.html';
+      return;
+    }
+    if (t.matches('[data-test-alert]')) {
+      t.disabled = true;
+      try {
+        await api('alerts/test', { body: {} });
+        toast('Test alert sent');
+      } catch (x) {
+        toast(x.message);
+      } finally {
+        t.disabled = false;
+      }
       return;
     }
     if (t.matches('[data-refresh-account]')) return loadAccount();

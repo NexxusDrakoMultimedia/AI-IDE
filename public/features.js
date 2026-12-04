@@ -152,6 +152,7 @@ async function openFile(p) {
     f.status === 'new' ? 'new file, not committed' : f.status === 'modified' ? `${n} line${n === 1 ? '' : 's'} changed since the last commit` : 'unchanged since the last commit',
     f.truncated ? 'showing the first 1 MB' : '',
   ].filter(Boolean).join(' · ');
+  if (window.ideEdLink) $('fileMeta').insertAdjacentHTML('beforeend', ` ${window.ideEdLink(f.path, (f.changes.added[0] || 1))}`);
   if (f.binary) {
     $('fileBody').innerHTML = '<p class="muted">This is a binary file.</p>';
     return;

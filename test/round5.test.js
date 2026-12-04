@@ -204,7 +204,7 @@ test('checks: run after a turn that changed files, go stale, gate the merge and 
   const top = await repoconf.mainTop(dir);
   repoconf.update(top, { checks: { command: 'test ! -e bad.txt', auto: true, autoFix: 1 } });
   const s = store.create({ cwd: dir });
-  assert.deepStrictEqual(await checks.gate(s), { ok: false, reason: 'The checks have not run on this chat’s changes' });
+  assert.deepStrictEqual(await checks.gate(s), { ok: false, stale: true, reason: 'The checks have not run on this chat’s changes' });
   fs.writeFileSync(path.join(dir, 'good.txt'), 'g');
   await checks.afterTurn(s);
   await until(() => s.checks && s.checks.state !== 'running');

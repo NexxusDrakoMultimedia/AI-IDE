@@ -97,6 +97,7 @@
         <button class="chip term-toggle" id="termToggle" title="Terminal (Ctrl+`)">❯_ Terminal</button>
       </div>
       <div class="cbar" id="cbar" hidden></div>
+      <div class="fups" id="fups" hidden></div>
       <div class="composer">
         <div class="composer-main">
           <div class="attach" id="attach" hidden></div>
@@ -107,6 +108,7 @@
         <input type="file" id="attachFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
         <div class="composer-side">
           <button class="send" id="send" title="Send (Return)">↑</button>
+          <button class="compact" id="later" title="Send later (Alt+Return): after this turn. Shift-click or Alt+Shift+Return: after the checks pass" hidden>⏱ Later</button>
           <button class="compact" id="compact" title="Compact the context">⊹ Compact</button>
         </div>
       </div>
@@ -137,6 +139,7 @@
       <label class="check"><input type="checkbox" name="unattended"> Unattended <span class="hint">the unattended permission mode and a stricter watchdog</span></label>
       <p class="form-error" id="newError"></p>
       <menu>
+        <button type="button" id="newIssues" title="Pick open GitHub issues; each becomes a chat">From GitHub issues…</button><span class="spacer"></span>
         <button value="cancel" formnovalidate>Cancel</button>
         <button value="ok" class="btn-primary">Start</button>
       </menu>
@@ -305,6 +308,7 @@
       <label>Model <input id="batchModel" placeholder="default"></label>
     </div>
     <label>Put before every task (optional) <textarea id="batchPrefix" rows="2" placeholder="Work on a new branch, keep the change small, run the tests before you finish."></textarea></label>
+    <label>Instructions for every chat (optional; added to Claude’s system prompt) <textarea id="batchInstr" rows="2" placeholder="Follow the repository’s CONTRIBUTING.md. Never change public APIs."></textarea></label>
     <label class="check"><input type="checkbox" id="batchWorktree" checked> Each in its own git worktree</label>
     <label class="check"><input type="checkbox" id="batchUnattended"> Unattended</label>
     <p class="form-error" id="batchError"></p>
@@ -342,11 +346,66 @@
     <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary danger" id="stopAllGo">Stop everything</button></menu>
   </dialog>
 
+
+  <div class="catchup" id="catchup" hidden role="status"></div>
+
+  <dialog id="handoffDialog">
+    <div class="dlg-head"><h3>Send to another chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="hoWhat"></p>
+    <label>Chat <input id="hoFilter" placeholder="Filter by number, title or repository" autocomplete="off"></label>
+    <div class="ho-list" id="hoList"></div>
+    <label>Note to go with it (optional) <textarea id="hoNote" rows="2" placeholder="Use this in your change; the other chat found it."></textarea></label>
+    <label class="check"><input type="checkbox" id="hoNow"> If that chat is working, send it now as a mid-turn message <span class="hint">otherwise it waits as a follow-up until the turn ends</span></label>
+    <p class="form-error" id="hoError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="hoGo">Send</button></menu>
+  </dialog>
+
+  <dialog id="personaDialog" class="wide">
+    <div class="dlg-head"><h3 id="psTitle">Instructions for this chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <label>Instructions <span class="hint">added to Claude’s system prompt in every turn of this chat</span> <textarea id="psInstr" rows="5" placeholder="You are reviewing for security. Never edit files under vendor/."></textarea></label>
+    <label>Output style <span class="hint">the name of a Claude Code output style, such as Explanatory or Learning, or one of your own</span> <input id="psStyle" placeholder="default"></label>
+    <h4>Subagents for this chat <button type="button" class="mini-btn" id="psAdd">+ Add</button></h4>
+    <p class="muted">Claude can hand work to these, alongside the subagents of the repository and your account.</p>
+    <div id="psAgents"></div>
+    <p class="form-error" id="psError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="psSave">Save</button></menu>
+  </dialog>
+
+  <dialog id="issuesDialog" class="wide">
+    <div class="dlg-head"><h3>Start chats from GitHub issues</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="batch-grid">
+      <label>Repository folder <input id="isCwd" placeholder="/path/to/repo"></label>
+      <label>Search <input id="isQ" placeholder="for example: is:issue no:assignee"></label>
+      <label>Label <input id="isLabel" placeholder="bug"></label>
+      <label>&nbsp;<button type="button" class="wt-btn" id="isSearch">Search</button></label>
+    </div>
+    <div class="is-list" id="isList"></div>
+    <label>Put before every issue (optional) <textarea id="isPrefix" rows="2" placeholder="Keep the change small."></textarea></label>
+    <label>Instructions for every chat (optional) <textarea id="isInstr" rows="2"></textarea></label>
+    <div class="batch-grid">
+      <label>At most working at once <input id="isConc" type="number" min="1" max="10" value="2"></label>
+      <label class="check"><input type="checkbox" id="isWorktree" checked> Each in its own git worktree</label>
+      <label class="check"><input type="checkbox" id="isUnattended"> Unattended</label>
+    </div>
+    <p class="muted">Each chat’s pull request gets “Closes #N”. The issue text goes to Claude as quoted material, with secrets masked.</p>
+    <p class="form-error" id="isError"></p>
+    <menu><span class="muted" id="isCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="isGo" disabled>Start</button></menu>
+  </dialog>
+
+  <dialog id="wrapupDialog" class="wide">
+    <div class="dlg-head"><h3>Wrap up the day</h3><span class="spacer"></span><button class="icon-btn" id="wuRefresh" title="Look again">↻</button><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">Every chat’s worktree and what is left in it. Worktrees that are merged or have nothing to merge are selected; removing only ever removes those.</p>
+    <div class="wu-body" id="wuBody"></div>
+    <p class="form-error" id="wuError"></p>
+    <menu id="wuBtns"><span class="muted" id="wuCount"></span><span class="spacer"></span><button type="button" data-wu-act="archive">Archive</button><button type="button" data-wu-act="push">Push</button><button type="button" data-wu-act="merge">Merge</button><button type="button" class="btn-primary" data-wu-act="remove">Remove worktrees</button></menu>
+  </dialog>
+
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="features2.js"></script>
   <script src="features3.js"></script>
+  <script src="features4.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

@@ -67,7 +67,7 @@ function itemExtra(t) {
   return `<div class="wd-card" data-wd="${esc(t.id)}">
     <div class="ap-kind">🐕 ${t.limitOnly ? 'SPEND LIMIT REACHED' : 'STOPPED BY THE WATCHDOG'}${t.unattended ? ' · UNATTENDED LIMITS' : ''}</div>
     <div class="ap-title">${esc(t.reason.charAt(0).toUpperCase() + t.reason.slice(1))}</div>
-    <div class="ap-sub">${t.tools ? `${plural(t.tools, 'tool call')} this turn. ` : ''}Check what it was doing before letting it go on. Limits are in Settings → Watchdog &amp; unattended.</div>
+    <div class="ap-sub">${t.tools ? `${plural(t.tools, 'tool call')} this turn. ` : ''}Check what it was doing before letting it go on. Limits are in Settings → Safety &amp; watchdog.</div>
     <div class="ap-btns"><button class="ap-yes" data-wd-act="continue" data-wd-id="${esc(t.id)}">Continue</button>
       <button class="ap-always" data-wd-act="hint" data-wd-id="${esc(t.id)}">Continue with a hint…</button>
       ${t.rewindTo ? `<button class="ap-no" data-wd-act="rewind" data-wd-to="${esc(t.rewindTo)}">Rewind files…</button>` : ''}</div></div>`;
@@ -177,6 +177,9 @@ async function openRepoSettings(s, { detected } = {}) {
     <label class="check"><input type="checkbox" id="rcAuto" ${c.checks.auto ? 'checked' : ''}> Run automatically after each turn that changed files</label>
     <label>When they fail, send the failure to Claude automatically up to <input id="rcFix" type="number" min="0" max="5" value="${c.checks.autoFix}" class="narrow"> times (0: never)</label>
     <label>Time limit <input id="rcTimeout" type="number" min="10" max="3600" value="${c.checks.timeoutSec}" class="narrow"> seconds</label>
+    <h4>Protected paths</h4>
+    <p class="muted">Claude asks before editing these (unattended chats may not edit them at all), and a merge that touches them asks first. One pattern per line, like .gitignore. On top of Settings → Safety &amp; watchdog: <code>${esc((rc.protectDefaults || []).join(', ') || 'none')}</code></p>
+    <label>Also protect in this repository <textarea id="rcProtect" rows="3" placeholder="infra/**&#10;package-lock.json">${esc((c.protect || []).join('\n'))}</textarea></label>
     <h4>Secret scanner</h4>
     <p class="muted">${c.secretsAllow.length ? `${plural(c.secretsAllow.length, 'value')} marked as not secret. <button type="button" class="mini-btn" id="rcClearAllow">Forget them</button>` : 'Nothing marked as not secret.'}</p>`;
   $('repoDialog').showModal();
@@ -192,6 +195,7 @@ async function saveRepoSettings() {
         cwd: f3.repo.cwd,
         setup: { copy: $('rcCopy').value, command: $('rcSetup').value },
         checks: { command: $('rcChecks').value, auto: $('rcAuto').checked, autoFix: Number($('rcFix').value), timeoutSec: Number($('rcTimeout').value) },
+        protect: $('rcProtect').value,
         ...(f3.repo.clearAllow ? { secretsAllow: [''] } : {}),
       },
     });
@@ -239,7 +243,7 @@ async function mergeWithGates(s, body) {
     try {
       return await api(`sessions/${s.id}/worktree`, { body });
     } catch (e) {
-      if (e.code === 'checks' || e.code === 'overlap') {
+      if (e.code === 'checks' || e.code === 'overlap' || e.code === 'protected' || e.code === 'review') {
         if (!confirm(e.message)) return null;
         body.force[e.code] = true;
         continue;
@@ -510,7 +514,7 @@ async function startBatch() {
   $('batchGo').disabled = true;
   try {
     const r = await api('batch', {
-      body: { tasks: $('batchTasks').value, cwd: $('batchCwd').value.trim() || undefined, concurrency: Number($('batchConc').value), mode: $('batchMode').value || undefined, model: $('batchModel').value.trim() || undefined, prefix: $('batchPrefix').value, worktree: $('batchWorktree').checked, unattended: $('batchUnattended').checked },
+      body: { tasks: $('batchTasks').value, cwd: $('batchCwd').value.trim() || undefined, concurrency: Number($('batchConc').value), mode: $('batchMode').value || undefined, model: $('batchModel').value.trim() || undefined, prefix: $('batchPrefix').value, worktree: $('batchWorktree').checked, unattended: $('batchUnattended').checked, instructions: $('batchInstr').value || undefined },
     });
     $('batchDialog').close();
     $('batchTasks').value = '';

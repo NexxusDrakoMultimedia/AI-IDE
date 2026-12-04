@@ -1403,6 +1403,7 @@ async function init() {
   connect();
   refreshRepos();
   refreshWorktree(ui.sessions.get(ui.active));
+  if (typeof window.afterInit === 'function') window.afterInit();
   tick();
   setInterval(tick, 1000);
   setInterval(renderList, 60_000); // regroup as sessions go stale

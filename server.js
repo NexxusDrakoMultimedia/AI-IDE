@@ -39,6 +39,14 @@ const dirs = require('./lib/dirs');
 const prlib = require('./lib/pr');
 const repoconf = require('./lib/repoconf');
 const secrets = require('./lib/secrets');
+const alerts = require('./lib/alerts');
+const followups = require('./lib/followups');
+const digest = require('./lib/digest');
+const review = require('./lib/review');
+const protect = require('./lib/protect');
+const issues = require('./lib/issues');
+const wrapup = require('./lib/wrapup');
+const handoff = require('./lib/handoff');
 
 const config = require('./lib/config');
 const PORT = config.get('port');
@@ -48,6 +56,15 @@ const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript
 
 const clients = new Set();
 function broadcast(type, data) {
+  if (type === 'session' && data && Array.isArray(data.transcript)) {
+    // Give new transcript items a time (for the catch-up briefing), and check for alerts.
+    digest.stamp(data);
+    try {
+      alerts.scan(data);
+    } catch (e) {
+      console.error(`Alert scan: ${e.message}`);
+    }
+  }
   const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const res of clients) {
     // A browser that was logged out (or lost its login to a password change) stops getting updates.
@@ -78,7 +95,10 @@ spend.onEvent((ev) => broadcast('budget', ev));
 schedule.start({ send: (id, text, opts) => runner.send(id, text, opts), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
 const changed = (s) => broadcast('session', s);
 setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
-checks.init({ send: (id, text) => runner.send(id, text), changed });
+checks.init({ send: (id, text) => runner.send(id, text), changed, done: (s) => followups.checksDone(s) });
+followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s) });
+review.init({ changed, send: (id, text) => runner.send(id, text) });
+alerts.init({ port: PORT, host: HOST });
 // A new chat's first message: worktree setup first (messages wait for it), then the turn.
 // Look up the worktree's setup recipe first: with one, setup starts and holds the message;
 // without, the message goes straight to Claude (no "waiting for setup" note).
@@ -90,7 +110,14 @@ async function startChat(s, text) {
   return runner.send(s.id, text);
 }
 batch.init({ start: startChat, changed });
-runner.onTurnEnd((s, { error, stopped }) => checks.afterTurn(s, { error: error || stopped }));
+// After a turn: start the checks, then (once they are queued) the next follow-up.
+runner.onTurnEnd(async (s, info) => {
+  try {
+    await checks.afterTurn(s, { error: info.error || info.stopped });
+  } finally {
+    await followups.turnEnded(s, info);
+  }
+});
 runner.onTurnEnd((s) => batch.turnEnded(s));
 prlib.start({ changed });
 insights.onChange((s) => broadcast('session', s));
@@ -425,6 +452,12 @@ async function api(req, res, url) {
     if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
     if (budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
     if (!(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Comparing needs a git repository, so each model works in its own worktree' });
+    let persona;
+    try {
+      persona = cleanPersona(body);
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
     const group = crypto.randomUUID().slice(0, 8);
     const title = P.short(String(body.title || '').trim() || text, 50);
     const made = [];
@@ -434,7 +467,7 @@ async function api(req, res, url) {
         made.push(s);
         s.worktree = await worktree.create(cwd, s.number, `${title}-${model}`);
         s.cwd = s.worktree.cwd;
-        s.prefs = { model };
+        s.prefs = { model, ...persona };
         s.compare = { group, model, text: P.short(text, 300), at: Date.now() };
         store.save();
       }
@@ -611,6 +644,54 @@ async function api(req, res, url) {
   }
   if (method === 'GET' && parts[0] === 'recent-folders') return json(res, 200, await recentFolders());
   if (method === 'GET' && parts[0] === 'overlaps') return json(res, 200, await overlap.compute(store.sessions()));
+  if (method === 'POST' && parts[0] === 'presence') {
+    const body = await readBody(req, 10_000);
+    alerts.beat(body.id, !!body.visible);
+    return json(res, 200, { ok: true, presentAt: alerts.presentAt() });
+  }
+  if (method === 'POST' && parts[0] === 'alerts' && parts[1] === 'test') {
+    try {
+      await alerts.test();
+      return json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+  }
+  if (method === 'GET' && parts[0] === 'digest') {
+    const since = Number(url.searchParams.get('since')) || Date.now() - 8 * 3600e3;
+    return json(res, 200, digest.compute(since));
+  }
+  if (method === 'POST' && parts[0] === 'seen') {
+    // Mark chats as read: { ids } or { all: true }.
+    const body = await readBody(req, 100_000);
+    const ids = body.all ? store.sessions().map((x) => x.id) : (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 1000);
+    const now = Date.now();
+    for (const id of ids) {
+      const x = store.get(id);
+      if (x && (x.seenAt || 0) < now) {
+        x.seenAt = now;
+        broadcast('session', x);
+      }
+    }
+    store.save();
+    return json(res, 200, { ok: true });
+  }
+  if (parts[0] === 'issues') {
+    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, 200_000);
+    const cwd = String(q.cwd || config.get('defaultCwd') || process.cwd());
+    if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
+    try {
+      if (method === 'GET' && !parts[1]) return json(res, 200, { issues: await issues.list(cwd, { search: q.q, label: q.label, limit: q.limit }) });
+      if (method === 'POST' && parts[1] === 'start') return await startIssues(res, cwd, q);
+    } catch (e) {
+      return json(res, e.code === 'nogh' ? 424 : 400, { error: e.message, code: e.code || null });
+    }
+    return json(res, 404, { error: 'Not found' });
+  }
+  if (parts[0] === 'wrapup') {
+    if (method === 'GET') return json(res, 200, { rows: await wrapup.list({ running: (id) => runner.isRunning(id) }) });
+    if (method === 'POST') return json(res, 200, await wrapupAction(await readBody(req, 100_000)));
+  }
   if (method === 'POST' && parts[0] === 'stop-all') {
     const body = await readBody(req);
     return json(res, 200, await stopEverything({ clearGrants: !!body.clearGrants }));
@@ -629,11 +710,11 @@ async function api(req, res, url) {
     if (!main) return json(res, 404, { error: 'No chat works in that repository' });
     try {
       if (method === 'POST' && q.action === 'allow') repoconf.allowSecret(main, (Array.isArray(q.fingerprints) ? q.fingerprints : []).filter((f) => /^[0-9a-f]{16}$/.test(f)));
-      else if (method === 'POST') repoconf.update(main, { setup: q.setup, checks: q.checks, secretsAllow: q.secretsAllow });
+      else if (method === 'POST') repoconf.update(main, { setup: q.setup, checks: q.checks, secretsAllow: q.secretsAllow, protect: q.protect });
     } catch (e) {
       return json(res, 400, { error: e.message });
     }
-    return json(res, 200, { top: main, name: path.basename(main), config: repoconf.get(main), detected: { checks: repoconf.detectChecks(main) } });
+    return json(res, 200, { top: main, name: path.basename(main), config: repoconf.get(main), detected: { checks: repoconf.detectChecks(main) }, protectDefaults: protect.patternsFor(null) });
   }
   if (method === 'POST' && parts[0] === 'sessions' && !parts[1]) {
     const body = await readBody(req);
@@ -718,12 +799,17 @@ async function api(req, res, url) {
         if (body.effort && !efforts.includes(body.effort)) return json(res, 400, { error: 'Unknown effort' });
         prefs.effort = body.effort || null;
       }
+      try {
+        Object.assign(prefs, cleanPersona(body));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
       s.prefs = prefs;
       store.save();
       broadcast('session', s);
       return json(res, 200, s);
     }
-    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch'].includes(action)) {
+    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch', 'followups', 'review', 'handoff'].includes(action)) {
       const body = await readBody(req, 200_000);
       try {
         const r = await sessionAction(s, action, body);
@@ -731,7 +817,7 @@ async function api(req, res, url) {
         broadcast('session', s);
         return json(res, 200, r || { ok: true });
       } catch (e) {
-        return json(res, e.status || 409, { error: e.message, code: e.code || null, compare: e.compare || undefined, files: e.files || undefined });
+        return json(res, e.status || 409, { error: e.message, code: e.code || null, compare: e.compare || undefined, files: e.files || undefined, hits: e.hits, repo: e.repo, incomplete: e.incomplete || undefined });
       }
     }
     if (method === 'GET' && action === 'rewind-preview') {
@@ -791,52 +877,10 @@ async function api(req, res, url) {
       if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)), sync: await worktree.syncState(s.worktree) });
       if (method !== 'POST') return json(res, 405, { error: 'Use GET or POST' });
       const body = await readBody(req);
-      // Forks share their original's worktree: every chat using it is affected.
-      const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
-      const busy = peers.find((o) => runner.isRunning(o.id));
-      if (busy) return json(res, 409, { error: busy.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(busy.number).padStart(4, '0')}, which shares this worktree. Wait for its turn to end.` });
       try {
-        if (body.action === 'merge') {
-          const force = body.force || {};
-          if (!force.checks) {
-            const g = await checks.gate(s);
-            if (!g.ok) return json(res, 409, { error: `${g.reason}. Merge anyway?`, code: 'checks' });
-          }
-          if (!force.secrets && s.worktree.baseBranch) {
-            const d = await gitlib.gitx(s.worktree.base, ['diff', '--no-color', '--no-ext-diff', '-U0', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
-            try {
-              await gitlib.secretGate(s.worktree.base, d.ok && d.out.length <= 5_000_000 ? d.out : null, 'merged');
-            } catch (e) {
-              if (e.code === 'secrets') return json(res, 409, { error: e.message, code: 'secrets', hits: e.hits, repo: e.repo, incomplete: !!e.incomplete });
-              throw e;
-            }
-          }
-          if (!force.overlap) {
-            const o = (await overlap.compute(store.sessions()))[s.id];
-            if (o && o.length) return json(res, 409, { error: `Chat ${o.map((x) => String(x.number).padStart(4, '0')).join(', ')} also edited ${[...new Set(o.flatMap((x) => x.files))].slice(0, 5).join(', ')}. Merge anyway?`, code: 'overlap', overlaps: o });
-          }
-          const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
-          s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
-        } else if (body.action === 'remove') {
-          // The chats in this worktree can no longer rewind; give their snapshot refs back first.
-          const keep = new Set(store.sessions().filter((o) => !peers.includes(o)).flatMap((o) => snapsOf(o).map((n) => n.commit)));
-          const theirs = peers.flatMap(snapsOf).filter((n) => !keep.has(n.commit));
-          const r = await worktree.remove(s.worktree, { force: body.force === true });
-          await snapshot.release(theirs.map((n) => ({ ...n, top: s.worktree.base }))).catch(() => {});
-          for (const o of peers) {
-            delete o.baseSnapshot;
-            for (const t of o.transcript) if (t.snapshot) delete t.snapshot;
-          }
-          for (const o of peers) {
-            o.worktree.removed = true;
-            o.status = 'closed';
-            o.closedAt = Date.now();
-            o.transcript.push({ kind: 'note', text: `${o.id === s.id ? 'Removed the worktree' : `Chat ${String(s.number).padStart(4, '0')} removed the worktree this chat shared`}${r.branchDeleted ? ` and its merged branch ${s.worktree.branch}` : `; the branch ${s.worktree.branch} is kept`}. This chat is closed.` });
-            if (o.id !== s.id) broadcast('session', o);
-          }
-        } else return json(res, 400, { error: 'Unknown action' });
+        await worktreeAction(s, body);
       } catch (e) {
-        return json(res, 409, { error: e.message, code: e.code || null, files: e.files || undefined });
+        return json(res, e.status || 409, { error: e.message, code: e.code || null, files: e.files || undefined, hits: e.hits, repo: e.repo, incomplete: e.incomplete || undefined, overlaps: e.overlaps, protected: e.protected, review: e.review });
       }
       store.save();
       broadcast('session', s);
@@ -997,6 +1041,7 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     return fatalExit();
   }
   store.load();
+  alerts.start();
   const pp = previewProxyPort();
   if (pp && (!Number.isInteger(pp) || pp < 1 || pp > 65535 || pp === PORT)) console.error(`Not starting the preview proxy: port ${pp} is not usable. Set IDE_PREVIEW_PORT to a free port.`);
   else if (pp) preview.start(pp, HOST, { idePort: PORT, onListening: (p) => (previewStarted = p), onError: () => (previewStarted = null) });
@@ -1126,8 +1171,10 @@ async function stopEverything({ clearGrants = false } = {}) {
 }
 
 // Several tasks as separate chats, a few working at a time.
+// body.items (from issues): [{ text, title, issue }] instead of body.tasks.
 async function launchBatch(res, body) {
-  const tasks = (Array.isArray(body.tasks) ? body.tasks.map(String) : batch.parseTasks(body.tasks)).map((t) => t.trim()).filter(Boolean);
+  const items = Array.isArray(body.items) ? body.items : null;
+  const tasks = items ? items.map((i) => i.text) : (Array.isArray(body.tasks) ? body.tasks.map(String) : batch.parseTasks(body.tasks)).map((t) => t.trim()).filter(Boolean);
   if (!tasks.length) return json(res, 400, { error: 'Write at least one task, one per line' });
   if (tasks.length > batch.MAX_TASKS) return json(res, 400, { error: `At most ${batch.MAX_TASKS} tasks at once` });
   if (tasks.some((t) => t.length > 20_000)) return json(res, 400, { error: 'A task is too long' });
@@ -1141,17 +1188,26 @@ async function launchBatch(res, body) {
   if (model && !/^[\w.\-\[\]]{1,80}$/.test(model)) return json(res, 400, { error: 'That does not look like a model name' });
   const prefix = String(body.prefix || '').trim().slice(0, 20_000);
   if (body.worktree && !(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Worktrees need a git repository' });
+  let persona;
+  try {
+    persona = cleanPersona(body);
+  } catch (e) {
+    return json(res, 400, { error: e.message });
+  }
   const group = crypto.randomUUID().slice(0, 8);
   const made = [];
   try {
     for (const [i, task] of tasks.entries()) {
-      const s = store.create({ title: P.short(task, 60), cwd, icon: '📋' });
+      const item = items ? items[i] : null;
+      const title = item && item.title ? item.title : task;
+      const s = store.create({ title: P.short(title, 60), cwd, icon: item ? '🐞' : '📋' });
       made.push(s);
+      if (item && item.issue) s.issue = item.issue;
       if (body.worktree) {
-        s.worktree = await worktree.create(cwd, s.number, task);
+        s.worktree = await worktree.create(cwd, s.number, title);
         s.cwd = s.worktree.cwd;
       }
-      s.prefs = { ...(body.mode ? { mode: body.mode } : {}), ...(model ? { model } : {}) };
+      s.prefs = { ...(body.mode ? { mode: body.mode } : {}), ...(model ? { model } : {}), ...persona };
       if (body.unattended) s.unattended = true;
       s.batch = { group, index: i, state: 'queued', text: prefix ? `${prefix}\n\n${task}` : task, concurrency: conc, total: tasks.length };
     }
@@ -1166,6 +1222,149 @@ async function launchBatch(res, body) {
   for (const s of made) broadcast('session', s);
   batch.pump();
   return json(res, 201, { group, ids: made.map((s) => s.id) });
+}
+
+// Per-chat instructions, output style and subagents (from prefs, batch, issues or compare).
+// Only the keys present in body are returned.
+const STYLE = /^[\w .\-]{1,40}$/;
+function cleanPersona(body) {
+  const out = {};
+  if ('instructions' in body) {
+    const t = String(body.instructions || '').trim();
+    if (t.length > 8000) throw new Error('Instructions can be at most 8,000 characters');
+    out.instructions = t || null;
+  }
+  if ('outputStyle' in body) {
+    const st = String(body.outputStyle || '').trim();
+    if (st && !STYLE.test(st)) throw new Error('That is not an output style name');
+    out.outputStyle = st || null;
+  }
+  if ('agents' in body) {
+    if (body.agents !== null && !Array.isArray(body.agents)) throw new Error('Subagents must be a list');
+    const agents = (body.agents || []).slice(0, 8).map((a) => ({
+      name: String((a && a.name) || '').trim().toLowerCase(),
+      description: String((a && a.description) || '').trim().slice(0, 500),
+      prompt: String((a && a.prompt) || '').trim().slice(0, 8000),
+      tools: (Array.isArray(a && a.tools) ? a.tools : String((a && a.tools) || '').split(',')).map((x) => String(x).trim()).filter((x) => /^[\w*()\-:. ]{1,80}$/.test(x)).slice(0, 30),
+    }));
+    for (const a of agents) {
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(a.name)) throw new Error(`Subagent names are lowercase letters, digits and dashes (“${a.name || '…'}”)`);
+      if (!a.description || !a.prompt) throw new Error(`Subagent “${a.name}” needs a description (when to use it) and a prompt`);
+    }
+    if (new Set(agents.map((a) => a.name)).size !== agents.length) throw new Error('Two subagents have the same name');
+    out.agents = agents.length ? agents : null;
+  }
+  return out;
+}
+
+// Start chats from issues: each picked issue becomes a task in a batch.
+async function startIssues(res, cwd, q) {
+  const numbers = [...new Set((Array.isArray(q.numbers) ? q.numbers : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!numbers.length) return json(res, 400, { error: 'Pick at least one issue' });
+  if (numbers.length > batch.MAX_TASKS) return json(res, 400, { error: `At most ${batch.MAX_TASKS} issues at once` });
+  const items = [];
+  for (const n of numbers) {
+    const i = await issues.view(cwd, n);
+    items.push({ text: issues.message(i, { prefix: q.prefix }), title: `#${i.number} ${i.title}`, issue: { number: i.number, url: i.url, title: i.title.slice(0, 200) } });
+  }
+  return launchBatch(res, { ...q, cwd, items, prefix: '' });
+}
+
+// Bulk actions from the wrap-up panel: { action: merge | push | remove | archive, ids }.
+// Each chat is done on its own; one failing does not stop the rest.
+async function wrapupAction(body) {
+  const ids = (Array.isArray(body.ids) ? body.ids : []).map(String).slice(0, 200);
+  const action = String(body.action || '');
+  if (!['merge', 'push', 'remove', 'archive'].includes(action)) return { error: 'Unknown action', results: [] };
+  const results = [];
+  for (const id of ids) {
+    const s = store.get(id);
+    if (!s) {
+      results.push({ id, ok: false, error: 'No such chat' });
+      continue;
+    }
+    try {
+      if (action === 'merge') await worktreeAction(s, { action: 'merge' });
+      else if (action === 'remove') {
+        // Only what is safe: no uncommitted files, nothing unmerged.
+        const row = await wrapup.rowFor(s);
+        if (row.state === 'dirty' || row.state === 'unmerged') throw new Error(row.state === 'dirty' ? 'It has uncommitted files' : `${row.ahead} commit${row.ahead === 1 ? '' : 's'} not merged yet`);
+        await worktreeAction(s, { action: 'remove' });
+      } else if (action === 'push') {
+        if (!s.worktree || s.worktree.removed) throw new Error('No worktree');
+        const r = await gitlib.push(s.worktree.path);
+        s.transcript.push({ kind: 'note', text: `Pushed ${r.branch} to ${r.remote}` });
+        store.save();
+        broadcast('session', s);
+      } else if (action === 'archive') {
+        if (runner.isRunning(s.id)) throw new Error('Claude is working in this chat');
+        store.update(s.id, { archived: true, archivedAt: Date.now() });
+        broadcast('session', s);
+      }
+      results.push({ id, ok: true });
+    } catch (e) {
+      results.push({ id, ok: false, error: e.message, code: e.code || null });
+    }
+  }
+  return { results };
+}
+
+// Merge or remove a chat's worktree. A merge passes its gates first (checks, secrets,
+// overlapping chats, protected paths, the second review); each refusal is an error with a
+// code the page can confirm and send back in body.force.
+const gateError = (message, code, extra = {}) => Object.assign(new Error(message), { code, status: 409 }, extra);
+async function worktreeAction(s, body) {
+  if (!s.worktree || s.worktree.removed) throw gateError('This chat has no worktree', null, { status: 400 });
+  // Forks share their original's worktree: every chat using it is affected.
+  const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
+  const busy = peers.find((o) => runner.isRunning(o.id));
+  if (busy) throw gateError(busy.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(busy.number).padStart(4, '0')}, which shares this worktree. Wait for its turn to end.`, 'BUSY');
+  if (body.action === 'merge') {
+    const force = body.force && typeof body.force === 'object' ? body.force : {};
+    if (!force.checks) {
+      const g = await checks.gate(s);
+      if (!g.ok) throw gateError(`${g.reason}. Merge anyway?`, 'checks');
+    }
+    if (!force.secrets && s.worktree.baseBranch) {
+      const d = await gitlib.gitx(s.worktree.base, ['diff', '--no-color', '--no-ext-diff', '-U0', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
+      await gitlib.secretGate(s.worktree.base, d.ok && d.out.length <= 5_000_000 ? d.out : null, 'merged');
+    }
+    if (!force.overlap) {
+      const o = (await overlap.compute(store.sessions()))[s.id];
+      if (o && o.length) throw gateError(`Chat ${o.map((x) => String(x.number).padStart(4, '0')).join(', ')} also edited ${[...new Set(o.flatMap((x) => x.files))].slice(0, 5).join(', ')}. Merge anyway?`, 'overlap', { overlaps: o });
+    }
+    if (!force.protected && s.worktree.baseBranch) {
+      const names = await gitlib.gitx(s.worktree.base, ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
+      const hits = names.ok ? protect.matching(names.out.split('\0').filter(Boolean), protect.patternsFor(await repoconf.mainTop(s.worktree.base))) : [];
+      if (hits.length) throw gateError(`This merge changes protected paths: ${hits.slice(0, 6).map((h) => h.file).join(', ')}${hits.length > 6 ? ` and ${hits.length - 6} more` : ''}. Check those changes. Merge anyway?`, 'protected', { protected: hits.slice(0, 50) });
+    }
+    if (!force.review) {
+      const fr = s.review && s.review.state === 'done' ? await review.freshness(s) : null;
+      if (fr && fr.fresh && s.review.verdict === 'blocking') throw gateError(`The second review found blocking problems: ${s.review.summary.slice(0, 300).replace(/[.\s]+$/, '')}. Merge anyway?`, 'review', { review: 'blocking' });
+      if (config.get('reviewBeforeMerge') && !(fr && fr.fresh)) throw gateError(`${fr ? fr.reason : s.review && s.review.state === 'running' ? 'The second review is still running' : 'No second review has read these changes'}. Merge anyway?`, 'review', { review: 'missing' });
+    }
+    const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
+    s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
+  } else if (body.action === 'remove') {
+    // The chats in this worktree can no longer rewind; give their snapshot refs back first.
+    const keep = new Set(store.sessions().filter((o) => !peers.includes(o)).flatMap((o) => snapsOf(o).map((n) => n.commit)));
+    const theirs = peers.flatMap(snapsOf).filter((n) => !keep.has(n.commit));
+    const r = await worktree.remove(s.worktree, { force: body.force === true });
+    await snapshot.release(theirs.map((n) => ({ ...n, top: s.worktree.base }))).catch(() => {});
+    for (const o of peers) {
+      delete o.baseSnapshot;
+      for (const t of o.transcript) if (t.snapshot) delete t.snapshot;
+    }
+    for (const o of peers) {
+      o.worktree.removed = true;
+      o.status = 'closed';
+      o.closedAt = Date.now();
+      o.transcript.push({ kind: 'note', text: `${o.id === s.id ? 'Removed the worktree' : `Chat ${String(s.number).padStart(4, '0')} removed the worktree this chat shared`}${r.branchDeleted ? ` and its merged branch ${s.worktree.branch}` : `; the branch ${s.worktree.branch} is kept`}. This chat is closed.` });
+      if (o.id !== s.id) broadcast('session', o);
+    }
+  } else throw gateError('Unknown action', null, { status: 400 });
+  store.save();
+  broadcast('session', s);
 }
 
 // Per-chat actions for setup, checks, sync, the watchdog card, pull requests and batches.
@@ -1214,6 +1413,44 @@ async function sessionAction(s, action, body) {
     runner.send(s.id, hint || 'Continue where you left off. If you were repeating the same step, try a different approach instead.');
     return { ok: true };
   }
+  if (action === 'followups') {
+    if (a === 'add') return { followup: followups.add(s, body.text, body.when || 'turn') };
+    if (a === 'edit') return { followup: followups.edit(s, String(body.id || ''), { text: body.text, when: body.when }) };
+    if (a === 'remove') return followups.remove(s, String(body.id || '')), { ok: true };
+    if (a === 'move') return followups.move(s, String(body.id || ''), body.dir === 'up' ? 'up' : 'down'), { ok: true };
+    if (a === 'clear') return followups.clear(s), { ok: true };
+    if (a === 'resume') return { sent: await followups.resume(s) };
+    throw new Error('Unknown follow-up action');
+  }
+  if (action === 'review') {
+    if (a === 'run') {
+      // Runs in the background; the page follows s.review.
+      review.run(s).catch((e) => console.error(`[chat ${s.number}] review: ${e.message}`));
+      return { ok: true };
+    }
+    if (a === 'cancel') return review.cancel(s.id), { ok: true };
+    if (a === 'send') return busy(), review.send(s, Array.isArray(body.ids) ? body.ids.map(String) : null), { ok: true };
+    if (a === 'dismiss') {
+      delete s.review;
+      return { ok: true };
+    }
+    throw new Error('Unknown review action');
+  }
+  if (action === 'handoff') {
+    const to = store.get(String(body.to || ''));
+    if (!to || to.id === s.id) throw new Error('Choose another chat to send it to');
+    if (to.archived) throw new Error('That chat is archived');
+    const text = handoff.build(s, body.source || {}, body.note);
+    // A working chat gets it as a follow-up after its turn, unless you asked to steer.
+    if (runner.isRunning(to.id) && !body.now) {
+      followups.add(to, text, 'turn');
+      store.save();
+      broadcast('session', to);
+      return { queued: true, to: to.id };
+    }
+    runner.send(to.id, text);
+    return { sent: true, to: to.id };
+  }
   if (action === 'batch') {
     if (a === 'start') return batch.startNow(s), { ok: true };
     throw new Error('Unknown batch action');
@@ -1239,6 +1476,8 @@ async function sessionAction(s, action, body) {
       delete s.pr;
       return { ok: true };
     }
+    if (a === 'send-threads') return busy(), prlib.sendThreads(s, Array.isArray(body.ids) ? body.ids.map(String) : null, (id, text) => runner.send(id, text)), { ok: true };
+    if (a === 'reply' || a === 'resolve') return { thread: await prlib.reply(s, String(body.threadId || ''), a === 'reply' ? body.body : '', { resolve: a === 'resolve' || !!body.resolve }) };
     throw new Error('Unknown pull request action');
   }
   throw new Error('Unknown action');
