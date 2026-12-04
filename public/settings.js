@@ -67,7 +67,22 @@
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
       if (S.group === 'server') html += dataActionsHtml();
     }
+    // Keep focus, caret and anything typed but not yet saved across the rebuild.
+    const a = document.activeElement;
+    const keep = a && $('setMain').contains(a) && a.dataset.key
+      ? { key: a.dataset.key, type: a.type, value: a.value, radio: a.type === 'radio' ? a.value : null, start: a.selectionStart, end: a.selectionEnd }
+      : null;
     $('setMain').innerHTML = html;
+    if (keep) {
+      const el = keep.radio !== null
+        ? $('setMain').querySelector(`input[data-key="${keep.key}"][value="${CSS.escape(keep.radio)}"]`)
+        : $('setMain').querySelector(`[data-key="${keep.key}"]`);
+      if (el) {
+        if (keep.type === 'text' || keep.type === 'number') el.value = keep.value;
+        el.focus();
+        if (keep.type === 'text' && keep.start !== null) el.setSelectionRange(keep.start, keep.end);
+      }
+    }
   }
 
   function intro(group) {
@@ -133,7 +148,7 @@
     const a = S.account;
     if (!a || a === 'loading') return '<div class="set-card"><i class="set-spin"></i> Checking Claude Code…</div>';
     if (a.error) return `<div class="set-card bad">${esc(a.error)}</div>`;
-    const badge = { api: ['API credits', 'api'], signin: ['Signed in', 'ok'], none: ['Not signed in', 'bad'] }[a.billing.kind];
+    const badge = { api: ['API credits', 'api'], signin: ['Signed in', 'ok'], none: ['Not signed in', 'bad'], unknown: ['Could not check', 'api'] }[a.billing.kind];
     const s = a.spend;
     const total = s.chats + s.miner + s.suggestions;
     return `<div class="set-card">
@@ -188,11 +203,20 @@
     }
     renderSettings();
   }
-  // Refresh one row without losing focus elsewhere.
+  // Update just the status line of one row; the row's field and buttons stay in place,
+  // so a click that is already under way (Test, Reset) still lands.
   function updateRowStatus(key) {
-    const el = document.getElementById(`row-${key}`);
-    const d = S.data.settings.find((x) => x.key === key);
-    if (el && d) el.outerHTML = row(d);
+    const label = document.querySelector(`#row-${key} .set-label`);
+    if (!label) return;
+    let el = label.querySelector('.set-status');
+    const st = S.status[key];
+    if (!st) return el && el.remove();
+    if (!el) {
+      el = document.createElement('div');
+      label.appendChild(el);
+    }
+    el.className = `set-status ${st.kind}`;
+    el.textContent = st.text;
   }
 
   function valueOf(el) {
@@ -200,6 +224,15 @@
     if (el.type === 'number') return el.value === '' ? NaN : Number(el.value);
     return el.value;
   }
+
+  // Called by app.js when settings change anywhere (another tab, another client).
+  window.settingsChanged = async () => {
+    if ($('settings').hidden) return;
+    try {
+      S.data = await api('settings');
+      renderSettings();
+    } catch {}
+  };
 
   /* ---------- events ---------- */
   $('openSettings').onclick = () => openSettings();
@@ -221,17 +254,17 @@
     if (!el) return;
     const d = S.data.settings.find((x) => x.key === el.dataset.key);
     const v = valueOf(el);
+    if (typeof v === 'number' && !Number.isFinite(v)) {
+      // An empty or unreadable number is a mistake, not a reset (Reset does that).
+      el.value = d.value;
+      S.status[d.key] = { kind: 'error', text: `${d.label} needs a number; it is still ${d.value}${d.unit ? ' ' + d.unit : ''}.` };
+      return updateRowStatus(d.key);
+    }
     if (String(v) === String(d.value)) return;
     save(d.key, v);
   });
   $('setMain').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && e.target.matches('input[type=text],input[type=number]')) e.target.blur();
-    if (e.key === 'Escape' && e.target.matches('input')) {
-      const d = S.data.settings.find((x) => x.key === e.target.dataset.key);
-      if (d) e.target.value = d.value;
-      e.target.blur();
-      e.stopPropagation();
-    }
   });
   $('setMain').addEventListener('click', async (e) => {
     const t = e.target;
@@ -269,12 +302,36 @@
   document.addEventListener(
     'keydown',
     (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key === ',') {
         e.preventDefault();
-        $('settings').hidden ? openSettings() : closeSettings();
-      } else if (e.key === 'Escape' && !$('settings').hidden) {
+        return $('settings').hidden ? openSettings() : closeSettings();
+      }
+      if ($('settings').hidden) return;
+      if (e.key === 'Escape') {
         e.stopImmediatePropagation();
-        closeSettings();
+        const t = e.target;
+        const d = t.dataset && t.dataset.key && S.data && S.data.settings.find((x) => x.key === t.dataset.key);
+        // First Escape undoes an unsaved edit in a field; the next one closes Settings.
+        if (d && (t.type === 'text' || t.type === 'number') && t.value !== String(d.value)) {
+          t.value = d.value;
+          return t.blur();
+        }
+        if (t === $('setSearch') && t.value) {
+          t.value = S.query = '';
+          return renderSettings();
+        }
+        return closeSettings();
+      }
+      // The IDE's own shortcuts would act on chats hidden behind this page.
+      if (mod && ['w', 'f', 'n'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (e.key.toLowerCase() === 'w') closeSettings();
+        if (e.key.toLowerCase() === 'f') $('setSearch').focus();
+      } else if (mod && /^[1-9]$/.test(e.key)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
       }
     },
     true

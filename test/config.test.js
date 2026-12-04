@@ -64,3 +64,18 @@ test('describe lists every setting with value and source', () => {
     assert.ok(d.groups.some((g) => g.id === s.group), s.key);
   }
 });
+
+test('a failed write leaves the running value unchanged', () => {
+  config._reset();
+  config.update({ staleHours: 5 });
+  // Make the settings file path a non-empty directory so the rename fails.
+  fs.rmSync(config.FILE, { force: true });
+  fs.mkdirSync(config.FILE);
+  fs.writeFileSync(path.join(config.FILE, 'x'), '');
+  try {
+    assert.throws(() => config.update({ staleHours: 8 }), /Could not save settings/);
+    assert.strictEqual(config.get('staleHours'), 5);
+  } finally {
+    fs.rmSync(config.FILE, { recursive: true, force: true });
+  }
+});

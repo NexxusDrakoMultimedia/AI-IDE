@@ -81,13 +81,27 @@ function listFiles(dir) {
 // - a request that changes something must be JSON (a cross-site page cannot send that
 //   without a CORS preflight, which this server never approves) and, if the browser
 //   sends an Origin, it must be this server.
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+// Host name without port, lower case, IPv6 in brackets: "[::1]:4317" -> "[::1]", "fe80::1" -> "[fe80::1]".
 function hostName(h) {
-  return String(h || '').replace(/:\d+$/, '').toLowerCase();
+  h = String(h || '').trim().toLowerCase();
+  if (h.startsWith('[')) return h.slice(0, h.indexOf(']') + 1);
+  const colons = (h.match(/:/g) || []).length;
+  if (colons > 1) return `[${h}]`; // bare IPv6 address
+  return colons === 1 ? h.slice(0, h.indexOf(':')) : h;
 }
+// Port in a Host header ("[::1]:4317" -> "4317"); this server speaks plain HTTP, so 80 by default.
+function portOf(h) {
+  const m = String(h || '').match(/(?:^|\]|[^:]):(\d+)$/);
+  return m ? m[1] : '80';
+}
+// Loopback names, the address the server listens on (unless it is a wildcard), and any
+// extra names in IDE_ALLOWED_HOSTS (comma separated) for setups that serve other machines.
+const ALLOWED_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+if (!['0.0.0.0', '[::]', ''].includes(hostName(HOST))) ALLOWED_HOSTS.add(hostName(HOST));
+for (const h of String(process.env.IDE_ALLOWED_HOSTS || '').split(',')) if (h.trim()) ALLOWED_HOSTS.add(hostName(h));
 function guard(req) {
   const host = hostName(req.headers.host);
-  if (!LOCAL_HOSTS.has(host) && host !== hostName(HOST)) return 'This server only answers local requests';
+  if (!ALLOWED_HOSTS.has(host)) return `This server only answers ${[...ALLOWED_HOSTS].join(', ')}. Add other names to IDE_ALLOWED_HOSTS.`;
   if (req.method === 'GET' || req.method === 'HEAD') return null;
   if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return 'Requests must be JSON';
   const origin = req.headers.origin;
@@ -98,7 +112,8 @@ function guard(req) {
     } catch {
       return 'Bad origin';
     }
-    if (o.host.toLowerCase() !== String(req.headers.host).toLowerCase()) return 'Cross-site requests are not allowed';
+    const originPort = o.port || (o.protocol === 'https:' ? '443' : '80');
+    if (hostName(o.host) !== host || originPort !== portOf(req.headers.host)) return 'Cross-site requests are not allowed';
   }
   return null;
 }
@@ -123,7 +138,8 @@ async function account() {
   const authTokenSet = !!process.env.ANTHROPIC_AUTH_TOKEN;
   const method = status && status.authMethod ? String(status.authMethod) : null;
   let billing;
-  if (apiKeySet || authTokenSet) billing = { kind: 'api', text: `An ${apiKeySet ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'} is set in the server's environment, so chats bill API credits. Unset it and restart to use a subscription sign-in.` };
+  if (!status && !apiKeySet && !authTokenSet) billing = { kind: 'unknown', text: `Could not check the sign-in: ${auth.err || 'claude auth status gave unexpected output'}. Check Claude Code command under Claude Code.` };
+  else if (apiKeySet || authTokenSet) billing = { kind: 'api', text: `An ${apiKeySet ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'} is set in the server's environment, so chats bill API credits. Unset it and restart to use a subscription sign-in.` };
   else if (method && /api.?key/i.test(method)) billing = { kind: 'api', text: 'Claude Code is signed in with an API key, so chats bill API credits.' };
   else if (status && status.loggedIn) billing = { kind: 'signin', text: 'Claude Code is signed in to an Anthropic account. A claude.ai Pro or Max sign-in uses your subscription limits; a Console sign-in bills API credits. Run /status in Claude Code to see which.' };
   else billing = { kind: 'none', text: 'Claude Code is not signed in. Run claude, then /login, on this machine.' };
@@ -323,4 +339,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { server };
+module.exports = { server, hostName };

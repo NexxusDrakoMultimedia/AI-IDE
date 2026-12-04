@@ -96,12 +96,13 @@ Each environment variable is a fallback that a value saved on the Settings page 
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | Where the server listens |
 | `IDE_DATA_DIR` | `./data` | Where chats and settings are stored |
 | `NO_SEED` | unset | Start with no demo chats |
+| `IDE_ALLOWED_HOSTS` | unset | Extra host names the server answers to, comma-separated (for example a name in `/etc/hosts` that points at this machine) |
 
 The others match settings on the page: `CLAUDE_BIN`, `CLAUDE_PERMISSION_MODE`, `CLAUDE_MODEL`, `CLAUDE_EFFORT`, `CLAUDE_MAX_BUDGET_USD`, `MACHINE_NAME`, `IDE_DEFAULT_CWD`, `DEMO`, `INSIGHTS` (`off`), `INSIGHTS_MODEL`, `INSIGHTS_TIMEOUT_MS`, `INSIGHTS_MAX_CHARS`, `SUGGEST_TOPIC` (`off`), `SUGGEST_MODEL` and `SUGGEST_COMPACT_AT` (0 to 1).
 
 ### Security
 
-The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings. Don't expose it on a network without adding authentication.
+The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. If you set `HOST` to a specific address, that address is also allowed; to reach it by another name, list the name in `IDE_ALLOWED_HOSTS`. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings. Don't expose it on a network without adding authentication.
 
 ## Tests
 

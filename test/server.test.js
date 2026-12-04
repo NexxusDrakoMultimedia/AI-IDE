@@ -49,3 +49,28 @@ test('Test CLI reports a missing command', async () => {
   assert.strictEqual(r.ok, false);
   assert.match(r.error, /not found/);
 });
+
+const http = require('http');
+function raw(pathname, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve) => {
+    const req = http.request(base + pathname, { method, headers }, (res) => { res.resume(); resolve(res.statusCode); });
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test('IPv6 loopback Host is accepted; an origin on another port is refused', async () => {
+  const port = new URL(base).port;
+  assert.strictEqual(await raw('/api/state', { headers: { Host: `[::1]:${port}` } }), 200);
+  const body = JSON.stringify({ staleHours: 6 });
+  const headers = { 'Content-Type': 'application/json', Host: `127.0.0.1:${port}` };
+  assert.strictEqual(await raw('/api/settings', { method: 'POST', headers: { ...headers, Origin: `http://127.0.0.1:${Number(port) + 1}` }, body }), 403);
+  assert.strictEqual(await raw('/api/settings', { method: 'POST', headers: { ...headers, Origin: `http://127.0.0.1:${port}` }, body }), 200);
+});
+
+test('hostName normalizes ports and IPv6', () => {
+  const { hostName } = require('../server');
+  assert.strictEqual(hostName('[::1]:4317'), '[::1]');
+  assert.strictEqual(hostName('fe80::1'), '[fe80::1]');
+  assert.strictEqual(hostName('LocalHost:80'), 'localhost');
+});

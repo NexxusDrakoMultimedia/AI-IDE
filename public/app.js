@@ -648,6 +648,7 @@ function connect() {
     $('demoBadge').hidden = !d.demo;
     ui.settings = d.client;
     renderList();
+    if (window.settingsChanged) window.settingsChanged();
   });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
