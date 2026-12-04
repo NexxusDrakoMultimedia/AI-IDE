@@ -6,6 +6,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const store = require('./lib/store');
 const runner = require('./lib/runner');
 const insights = require('./lib/insights');
@@ -15,6 +16,8 @@ const worktree = require('./lib/worktree');
 const importer = require('./lib/import');
 const auth = require('./lib/auth');
 const files = require('./lib/files');
+const terminal = require('./lib/terminal');
+const schedule = require('./lib/schedule');
 const { toMarkdown } = require('./lib/exportmd');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
@@ -42,6 +45,8 @@ function broadcast(type, data) {
 }
 runner.onChange((s) => broadcast('session', s));
 runner.onUsage((u) => broadcast('usage', u));
+terminal.onEvent((ev) => broadcast('term', ev));
+schedule.start({ send: (id, text) => runner.send(id, text), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
 
@@ -284,6 +289,34 @@ async function api(req, res, url) {
       return json(res, 200, { ok: r.ok, version: r.out || null, error: r.err });
     }
   }
+  if (parts[0] === 'prompts') {
+    const st = store.load();
+    st.prompts ||= [];
+    if (method === 'GET' && !parts[1]) return json(res, 200, st.prompts);
+    if (method === 'POST' && !parts[1]) {
+      const body = await readBody(req, 200_000);
+      const name = String(body.name || '').trim().slice(0, 80);
+      const text = String(body.text || '').trim();
+      if (!name || !text) return json(res, 400, { error: 'A saved prompt needs a name and some text' });
+      if (text.length > 50_000) return json(res, 400, { error: 'That prompt is too long (50,000 characters at most)' });
+      let p = body.id && st.prompts.find((x) => x.id === body.id);
+      if (body.id && !p) return json(res, 404, { error: 'That saved prompt no longer exists' });
+      if (!p) st.prompts.push((p = { id: crypto.randomUUID(), createdAt: Date.now() }));
+      Object.assign(p, { name, text, updatedAt: Date.now() });
+      st.prompts.sort((a, b) => a.name.localeCompare(b.name));
+      store.save();
+      broadcast('prompts', st.prompts);
+      return json(res, 200, p);
+    }
+    if (method === 'DELETE' && parts[1]) {
+      const before = st.prompts.length;
+      st.prompts = st.prompts.filter((x) => x.id !== parts[1]);
+      if (st.prompts.length === before) return json(res, 404, { error: 'That saved prompt no longer exists' });
+      store.save();
+      broadcast('prompts', st.prompts);
+      return json(res, 200, { ok: true });
+    }
+  }
   if (method === 'GET' && parts[0] === 'export') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
     return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
@@ -294,6 +327,7 @@ async function api(req, res, url) {
       runner.stop(s.id);
       insights.stop(s.id);
       suggest.stop(s.id);
+      terminal.close(s.id);
       store.remove(s.id);
       broadcast('removed', { id: s.id });
     }
@@ -308,6 +342,7 @@ async function api(req, res, url) {
       settings: config.clientValues(),
       authEnabled: auth.enabled(),
       usage: runner.usage(),
+      prompts: st.prompts || [],
       sessions: st.sessions.map((s) => ({ ...s, running: runner.isRunning(s.id) })),
       openTabs: st.openTabs || [],
       activeTab: st.activeTab || null,
@@ -393,6 +428,7 @@ async function api(req, res, url) {
         s.cwd = s.worktree.cwd;
         store.save();
       } catch (e) {
+        terminal.close(s.id);
         store.remove(s.id);
         return json(res, 400, { error: e.message });
       }
@@ -405,6 +441,34 @@ async function api(req, res, url) {
     const s = store.get(parts[1]);
     if (!s) return json(res, 404, { error: 'No such session' });
     const action = parts[2];
+    if (action === 'term') {
+      if (!config.get('terminal')) return json(res, 403, { error: 'The terminal is turned off in Settings → Workspace' });
+      if (method === 'GET') return json(res, 200, terminal.state(s));
+      if (method === 'POST') {
+        const body = await readBody(req, 100_000);
+        try {
+          if (body.signal) return json(res, 200, { ok: terminal.signal(s, body.signal === 'KILL' ? 'SIGKILL' : 'SIGINT') });
+          if (body.clear) {
+            terminal.clear(s);
+            return json(res, 200, { ok: true });
+          }
+          terminal.run(s, body.command);
+          return json(res, 200, { ok: true });
+        } catch (e) {
+          return json(res, e.code === 'BUSY' ? 409 : 400, { error: e.message });
+        }
+      }
+    }
+    if (method === 'POST' && action === 'schedule') {
+      const body = await readBody(req, 100_000);
+      try {
+        schedule.set(s, body);
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+      broadcast('session', s);
+      return json(res, 200, s);
+    }
     if (method === 'GET' && action === 'export.md') {
       const name = `chat-${String(s.number).padStart(4, '0')}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'export'}.md`;
       res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'no-store' });
@@ -449,6 +513,7 @@ async function api(req, res, url) {
       if (s.worktree && !s.worktree.removed && !sharedWith) await worktree.remove(s.worktree).catch(() => {});
       insights.stop(s.id);
       suggest.stop(s.id);
+      terminal.close(s.id);
       store.remove(s.id);
       broadcast('removed', { id: s.id });
       return json(res, 200, { ok: true });
@@ -563,6 +628,7 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     runner.stopAll();
     insights.stopAll();
     suggest.stopAll();
+    terminal.closeAll();
     store.save(true);
     process.exit(0);
   };

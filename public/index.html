@@ -21,6 +21,7 @@
     <button class="chip" id="notifyChip" hidden title="Get a notification when a chat finishes or needs you">🔔 Turn on notifications</button>
     <button class="chip" id="minerShow" hidden title="Show the Prompt Miner">⛏ Prompt Miner</button>
     <span class="spacer"></span>
+    <button class="chip usage" id="usageMeter" hidden></button>
     <button class="chip palette-hint" id="paletteOpen" title="Command palette">⌘K</button>
     <span class="clock" id="clock"></span>
     <button class="icon-btn gear" id="openSettings" title="Settings (⌘,)">⚙</button>
@@ -71,14 +72,22 @@
           <button class="btn-primary" id="emptyNew">New session</button>
         </div>
       </div>
+      <div class="term" id="term" hidden>
+        <div class="term-head"><b>Terminal</b><span class="term-cwd" id="termCwd"></span><span class="spacer"></span>
+          <button class="wt-btn" id="termStop" hidden>Stop ⌃C</button><button class="icon-btn" id="termClose" title="Hide the terminal (Ctrl+`)">✕</button></div>
+        <pre class="term-out" id="termOut"></pre>
+        <label class="term-line"><span>$</span><input id="termInput" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      </div>
       <div class="context-row" id="contextRow">
         <span class="ctx-icon">▮</span>
         <div class="ctx-bar"><div class="ctx-fill" id="ctxFill"></div></div>
         <span class="ctx-label" id="ctxLabel"></span>
+        <button class="chip term-toggle" id="termToggle" title="Terminal (Ctrl+`)">❯_ Terminal</button>
       </div>
       <div class="composer">
         <div class="composer-main">
           <div class="attach" id="attach" hidden></div>
+          <div class="slash-pop" id="slashPop" hidden role="listbox"></div>
           <textarea id="input" rows="2" placeholder="Message Claude (paste or drop images)"></textarea>
         </div>
         <button class="icon-btn attach-btn" id="attachBtn" title="Attach images">📎</button>
@@ -147,6 +156,55 @@
     </form>
   </dialog>
 
+  <dialog id="capsDialog" class="wide">
+    <div class="dlg-head"><h3 id="capsTitle">Capabilities</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="capsBody" class="caps-body"></div>
+  </dialog>
+
+  <dialog id="fileDialog" class="wide file-dlg">
+    <div class="dlg-head"><h3 id="fileTitle">File</h3><span class="spacer"></span>
+      <button type="button" id="fileNext" hidden title="Jump to the next changed line">Next change ↓</button>
+      <button type="button" id="fileMention" title="Put @path in the message box">Mention in message</button>
+      <button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="fileMeta"></p>
+    <div id="fileBody" class="file-body"></div>
+  </dialog>
+
+  <dialog id="promptsDialog" class="wide">
+    <div class="dlg-head"><h3>Saved prompts</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="promptsList" class="prompts-list"></div>
+    <div id="promptForm" class="prompt-form" hidden>
+      <label>Name <input id="promptName" maxlength="80" placeholder="Review my changes"></label>
+      <label>Text <textarea id="promptText" rows="6" placeholder="What gets put in the message box"></textarea></label>
+      <p class="form-error" id="promptError"></p>
+      <menu><span class="spacer"></span><button type="button" id="promptCancel">Cancel</button><button type="button" class="btn-primary" id="promptSave">Save</button></menu>
+    </div>
+    <menu id="promptMenu"><span class="spacer"></span><button type="button" id="promptAdd" class="btn-primary">＋ New prompt</button></menu>
+  </dialog>
+
+  <dialog id="schedDialog">
+    <form method="dialog" id="schedForm" onsubmit="return false">
+      <h3 id="schedTitle">Schedule</h3>
+      <p class="muted">Sends this message to the chat on a schedule, as if you typed it. A run is skipped when the chat is busy or waiting on an approval.</p>
+      <label>Message <textarea id="schedText" rows="4" placeholder="Check CI on main and fix anything failing"></textarea></label>
+      <div class="sched-row">
+        <label>Every <select id="schedEvery"><option value="hourly">Hour</option><option value="daily">Day</option><option value="weekdays">Weekday</option><option value="weekly">Week</option></select></label>
+        <label id="schedDayRow">On <select id="schedDay"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></label>
+        <label>At <input type="time" id="schedTime" value="09:00" required></label>
+      </div>
+      <p class="hint" id="schedHint"></p>
+      <label class="check"><input type="checkbox" id="schedEnabled" checked> On</label>
+      <p class="muted" id="schedNext"></p>
+      <p class="form-error" id="schedError"></p>
+      <menu>
+        <button type="button" id="schedRemove" hidden>Remove schedule</button>
+        <span class="spacer"></span>
+        <button type="button" data-close-dialog>Cancel</button>
+        <button type="button" class="btn-primary" id="schedSave">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
   <section class="settings" id="settings" hidden aria-label="Settings">
     <nav class="set-nav">
       <div class="set-nav-head"><b>Settings</b><button class="icon-btn" id="closeSettings" title="Close (Esc)">✕</button></div>
@@ -167,6 +225,7 @@
 
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
+  <script src="features.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

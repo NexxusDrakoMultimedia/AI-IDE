@@ -35,6 +35,16 @@ A fresh install is seeded with demo sessions so the layout is populated. Seeded 
 - `server.js` serves the UI, a JSON API and a server-sent event stream (`/api/events`) that pushes every session change to the browser.
 - `lib/runner.js` runs each message as one `claude -p --input-format stream-json --output-format stream-json` turn in the session's folder, resuming the same Claude session with `--resume` so the conversation continues. Tool calls become collapsible step groups, edits become diffs, usage becomes the context bar.
 - **Approvals.** Turns run with `--permission-prompt-tool stdio`, so when Claude needs permission the CLI asks the IDE instead of refusing. The request shows up in the chat as a card with the command, diff or plan, and **Allow**, **Allow and remember** (applies the CLI's own suggestion, such as accepting edits for the rest of the run or allowing `npm test` in this project), **Deny**, or **Deny and say why**. The chat moves to *Waiting on you* until you answer. Which calls ask depends on the permission mode in Settings: *Ask every time* asks before every edit and command; *Accept edits* asks only before commands and other risky tools.
+- **Live replies.** Claude's reply streams into the chat as it is written (with `--include-partial-messages`), with a cursor at the end until the turn finishes.
+- **Steer mid-turn.** Type while Claude works and press Return: the message goes straight into the running turn (stream-json input with `--replay-user-messages`), and Claude reads it at its next step instead of waiting for the turn to end. It shows with a dashed border, marked *sent mid-turn* and then *read mid-turn*. If the turn is already wrapping up, it is queued and sent as the next turn instead.
+- **Fork.** Right-click a chat or use ⌘K → *Fork this chat* to start a new chat from the same conversation (`--resume <id> --fork-session`). Both chats can then go different ways; the original is not changed. A fork shares the original's folder and worktree.
+- **Usage meter.** On a Pro or Max subscription, the top bar shows how much of your 5-hour and 7-day limits are used, from the rate-limit events Claude Code reports during each turn, with reset times on hover. It is hidden on API billing.
+- **Capabilities.** 🧰 in the chat header lists what that chat can use, as Claude Code reported when the turn started: tools, MCP servers and whether they connected, slash commands, skills, agents and plugins.
+- **File viewer.** Click a file in a diff (*Changed …*) or in the **Files** tab to read it with syntax highlighting, the lines changed since the last commit marked in green, and **Next change**. **Mention in message** puts `@path` in the message box. Only files inside the chat's folder or repository open.
+- **Saved prompts.** Save text you send often (⌘K → *Save the message box as a prompt…*), then type `/` in the message box to pick a saved prompt or one of the chat's slash commands, or find it in ⌘K. Manage them from ⌘K or **Settings → Workspace**.
+- **Export.** Right-click a chat or ⌘K → *Export this chat as Markdown* downloads the conversation, with tool steps in collapsible `<details>` blocks and diffs as `diff` code blocks.
+- **Terminal.** ❯_ *Terminal* (or Ctrl+`) opens a terminal under the chat. Commands run one at a time with `bash -lc` in the chat's folder, and `cd` carries over to the next command. Output streams in; Ctrl+C stops the running command (and anything it started), Ctrl+L clears, ↑/↓ recall history. There is no TTY, so editors, prompts and REPLs don't work; use it for `git`, test runs, builds and the like. Turn it off in **Settings → Workspace**.
+- **Scheduled chats.** ⏰ in the chat header sends a message to that chat every hour, day, weekday or week at a set time (server time zone). A run is skipped, with a note in the chat, when the chat is busy, waiting on an approval, or schedules are paused in **Settings → Workspace**; a run missed while the server was down is made up if it is less than 6 hours late. The server must be running for schedules to fire.
 - **Images.** Paste, drop or 📎-attach up to 6 PNG, JPEG, GIF or WebP images (5 MB each) to a message. They are saved under `data/uploads` and sent to Claude with the text.
 - **Worktrees.** Tick *Work in its own git worktree* when starting a chat (or turn it on for every chat in Settings) and the chat gets its own branch, `ide/<number>-<title>`, checked out under `data/worktrees`. Parallel chats in one repo then never edit the same files. The chat header shows how many commits are ready; **Merge into main** merges them back with `--no-ff` (refusing when there is uncommitted work, and aborting cleanly on a conflict), and **Remove worktree** deletes the folder, keeping the branch unless it is fully merged.
 - After a turn, a reply that asks questions puts the session in **Waiting on you** (amber, blinking). A reply that ends in a numbered menu puts a **Yes / Decline** card in the right rail; Yes sends option 1.
@@ -71,10 +81,15 @@ On top of your chat turns, the Prompt Miner makes one call after each turn, and 
 | Pin, rename, close, delete | Right-click a session |
 | Switch tabs | Click, or ⌘/Ctrl+1…9; ⌘/Ctrl+W closes |
 | Stop a running turn | Esc or **Stop** |
-| Message while Claude works | Type and press Return; it is queued and sent when the turn ends |
+| Message while Claude works | Type and press Return; Claude reads it at its next step |
+| Fork or export a chat | Right-click it, or ⌘/Ctrl+K |
+| Read a changed file | Click its name in a diff, or click it in **Files** |
+| Insert a saved prompt or slash command | Type `/` in the message box |
+| Terminal | Ctrl+\` or ❯_ *Terminal* |
+| Run a chat on a schedule | ⏰ in the chat header |
 | Compact context | **Compact** (sends `/compact`) |
 | Open Settings | ⚙ or ⌘/Ctrl+, |
-| Insert a file path | **Files** tab, click a file |
+| Insert a file path | **Files** tab, click a file, **Mention in message** |
 | Run any command or jump to a chat | ⌘/Ctrl+K |
 | Attach images | Paste, drop, or 📎 |
 | Answer an approval | The buttons on the card in the chat |
@@ -94,7 +109,7 @@ Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you ma
 | **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, and estimated spend in total, by kind and for your costliest chats |
 | **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
 | **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |
-| **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, when chats go stale, how long closed chats stay listed, and demo mode |
+| **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, the terminal, pausing scheduled chats, when chats go stale, how long closed chats stay listed, and demo mode. Also lists your scheduled chats and saved prompts |
 | **Remote access** | A password for opening the IDE from other devices, with steps for doing so |
 | **Server & data** | Port, address and data folder (shown, set at launch), **Export** of every chat and setting, and **Remove demo chats** |
 
@@ -118,7 +133,7 @@ The others match settings on the page: `CLAUDE_BIN`, `CLAUDE_PERMISSION_MODE`, `
 
 ### Security
 
-The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. If you set `HOST` to a specific address, that address is also allowed; to reach it by another name, list the name in `IDE_ALLOWED_HOSTS`. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings.
+The server can run commands (Claude's, and yours in the terminal), so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. If you set `HOST` to a specific address, that address is also allowed; to reach it by another name, list the name in `IDE_ALLOWED_HOSTS`. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings.
 
 ### Remote access
 

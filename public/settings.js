@@ -18,6 +18,7 @@
     default: () => '<span class="src">Default</span>',
   };
 
+  window.openSettings = (group) => openSettings(group);
   async function openSettings(group) {
     if (group) S.group = group;
     $('settings').hidden = false;
@@ -85,6 +86,17 @@
     }
   }
 
+  // Chats that run on a schedule, with a link to each.
+  function scheduledHtml() {
+    const list = [...ui.sessions.values()].filter((x) => x.schedule);
+    const prompts = (ui.prompts || []).length;
+    const rows = list
+      .map((x) => `<li><a href="#" data-goto="${x.id}">${esc(num(x))}: ${esc(x.title)}</a> · ${esc(scheduleLabel(x.schedule))}${x.schedule.enabled ? (x.schedule.nextRun ? ` · next ${esc(new Date(x.schedule.nextRun).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}` : '') : ' · off'}</li>`)
+      .join('');
+    return `<div class="set-intro"><b>Scheduled chats</b>${list.length ? `<ul class="sched-list">${rows}</ul>` : '<p class="muted">None. Use ⏰ in a chat’s header to send it a message on a schedule.</p>'}
+      <b>Saved prompts</b><p class="muted">${prompts} saved · <a href="#" data-manage-prompts>Manage saved prompts</a> · insert one with <code>/</code> in the message box.</p></div>`;
+  }
+
   function intro(group) {
     return (
       {
@@ -92,7 +104,7 @@
         account: '<p class="set-intro">Which account your chats use and what they have cost so far. Amounts are Claude Code’s estimates, not charges.</p>',
         miner: '<p class="set-intro">The insight cards in the left column. Each summary is one Claude call.</p>',
         suggest: '<p class="set-intro">Cards Claude offers inside a chat. Each kind can be turned off.</p>',
-        workspace: '<p class="set-intro">How chats are listed and started.</p>',
+        workspace: '<p class="set-intro">How chats are listed and started.</p>' + scheduledHtml(),
         server: '<p class="set-intro">These are read when the server starts. Change them with environment variables and restart.</p>',
         remote: remoteIntro(),
       }[group] || ''
@@ -288,6 +300,17 @@
     if (e.key === 'Enter' && e.target.matches('input[type=text],input[type=number]')) e.target.blur();
   });
   $('setMain').addEventListener('click', async (e) => {
+    const go = e.target.closest('[data-goto]');
+    if (go) {
+      e.preventDefault();
+      closeSettings();
+      return open(go.dataset.goto);
+    }
+    if (e.target.closest('[data-manage-prompts]')) {
+      e.preventDefault();
+      closeSettings();
+      return openPrompts();
+    }
     const t = e.target;
     if (t.dataset.reset) return save(t.dataset.reset, null);
     if (t.dataset.setSecret) {

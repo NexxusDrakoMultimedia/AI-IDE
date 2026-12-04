@@ -60,7 +60,7 @@ async function api(path, opts = {}) {
     location.href = `${data.login}?next=${encodeURIComponent(location.pathname)}`;
     throw new Error('Log in first');
   }
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
   return data;
 }
 
@@ -180,6 +180,8 @@ function renderChat() {
   $('windowTitle').textContent = `Claude Code IDE — Build ${ui.build} · ${s.title}`;
   $('chatHead').innerHTML = `
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
+      ${s.capabilities ? `<button class="head-btn" id="capsBtn" title="Tools, MCP servers, slash commands and skills this chat can use">🧰 ${s.capabilities.tools.length} tools${s.capabilities.mcp.length ? ` · ${s.capabilities.mcp.length} MCP` : ''}</button>` : ''}
+      <button class="head-btn" id="schedBtn" title="Run a message in this chat on a schedule">${s.schedule && s.schedule.enabled ? `⏰ ${esc(scheduleLabel(s.schedule))}` : '⏰'}</button>
       ${working ? '<button class="stop-btn" id="stopBtn">Stop esc</button>' : ''}</div>
     <div class="chat-meta">${esc(s.repo)} · session ${num(s)}${s.model ? ' · ' + esc(s.model) : ''}${rememberedText(s)}</div>
     ${worktreeBar(s)}
@@ -261,19 +263,19 @@ function item(t, i) {
   switch (t.kind) {
     case 'user': {
       const imgs = (t.images || []).map((im) => `<a href="/api/uploads/${esc(im.id)}" target="_blank" rel="noopener"><img src="/api/uploads/${esc(im.id)}" alt="Attached image"></a>`).join('');
-      return `<div class="t-user" id="t${i}">${imgs ? `<div class="t-imgs">${imgs}</div>` : ''}${md(t.text)}<div class="at">${clock(t.at)}</div></div>`;
+      return `<div class="t-user${t.steer ? ' steer' : ''}" id="t${i}">${imgs ? `<div class="t-imgs">${imgs}</div>` : ''}${md(t.text)}<div class="at">${t.steer ? `<span title="Sent while Claude was working; Claude reads it at its next step">${t.done ? 'read mid-turn' : 'sent mid-turn'} · </span>` : ''}${clock(t.at)}</div></div>`;
     }
     case 'approval':
       return approvalCard(t);
     case 'assistant':
-      return `<div class="t-assistant">${md(t.text)}</div>`;
+      return `<div class="t-assistant${t.live ? ' live' : ''}">${md(t.text)}${t.live ? '<span class="cursor"></span>' : ''}</div>`;
     case 'steps':
       return `<details class="t-steps" ${t.live ? 'open' : ''}><summary><span class="chev">⌄</span><span class="ok">${t.live ? '…' : '✓'}</span>${t.items.length} step${t.items.length === 1 ? '' : 's'} · ${esc(t.label)} · ${clock(t.at)}</summary><ul>${t.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
     case 'hooks':
       return `<details class="t-steps"><summary><span class="chev">⌄</span><span class="ok">✓</span>${t.count} hook${t.count === 1 ? '' : 's'} · ${esc(t.names.join(', '))}${t.at ? ' · ' + clock(t.at) : ''}</summary><ul><li>Show ${t.count} hooks</li>${t.names.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>`;
     case 'diff': {
       const lines = t.lines.map((l) => `<span class="${l.sign === '+' ? 'add' : 'del'}">${l.sign}  ${esc(l.text)}</span>`).join('');
-      return `<div class="t-diff"><span class="file">Changed <a href="#" data-file="${esc(t.file)}">${esc(t.file)}</a> ⧉</span><pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
+      return `<div class="t-diff"><span class="file">Changed <a href="#" data-file="${esc(t.file)}" title="Open in the file viewer">${esc(t.file)}</a> ⧉</span><pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
     }
     case 'warning':
       return `<div class="t-warning"><b>⚠ ${esc(t.title)}</b>${t.sub ? `<div>${esc(t.sub)}</div>` : ''}</div>`;
@@ -676,6 +678,9 @@ function paletteCommands() {
     { label: 'Settings', hint: '⌘,', run: () => $('openSettings').click() },
     { label: document.querySelector('.ide').classList.contains('miner-hidden') ? 'Show the Prompt Miner' : 'Hide the Prompt Miner', run: toggleMiner },
     { label: 'Search every chat', hint: '⌘F', run: () => $('search').focus() },
+    { label: 'Open the terminal', hint: '⌃`', run: () => toggleTerminal(true) },
+    { label: 'Save the message box as a prompt…', run: () => openPrompts({ text: $('input').value }) },
+    { label: 'Manage saved prompts…', run: () => openPrompts() },
   ];
   if (canNotify() && Notification.permission === 'default') cmds.push({ label: 'Turn on desktop notifications', run: enableNotifications });
   if (ui.authEnabled) cmds.push({ label: 'Log out', run: logout });
@@ -685,6 +690,10 @@ function paletteCommands() {
       { label: 'Compact this chat', run: () => $('compact').click() },
       { label: s.pinned ? 'Unpin this chat' : 'Pin this chat', run: () => api(`sessions/${s.id}/patch`, { body: { pinned: !s.pinned } }) },
       { label: s.status === 'closed' ? 'Reopen this chat' : 'Close this chat', run: () => api(`sessions/${s.id}/patch`, { body: { status: s.status === 'closed' ? 'ready' : 'closed' } }) },
+      { label: 'Fork this chat', hint: 'new chat, same conversation', run: () => forkChat(s) },
+      { label: 'Export this chat as Markdown', run: () => exportChat(s) },
+      { label: 'Run this chat on a schedule…', run: () => openSchedule(s) },
+      ...(s.capabilities ? [{ label: 'Show tools, MCP servers and commands', run: () => openCaps(s) }] : []),
       { label: 'Rename this chat…', run: () => { const t = prompt('Session title', s.title); if (t) api(`sessions/${s.id}/patch`, { body: { title: t } }); } },
     );
     if (s.status === 'working') cmds.push({ label: 'Stop the running turn', hint: 'esc', run: () => api(`sessions/${s.id}/stop`, { body: {} }) });
@@ -720,12 +729,12 @@ function renderPalette() {
     .filter((s) => s.status !== 'closed' || q)
     .sort((a, b) => (b.id === ui.active) - (a.id === ui.active) || b.lastActivity - a.lastActivity)
     .map((s) => ({ kind: 'chat', label: `${num(s)}: ${s.title}`, hint: s.repo + (s.needsApproval ? ' · needs approval' : s.status === 'waiting' ? ' · waiting' : s.status === 'working' ? ' · working' : ''), run: () => open(s.id) }));
-  const cmds = paletteCommands();
-  const list = q ? [...cmds.filter((c) => hit(c.label)), ...chats.filter((c) => hit(c.label + ' ' + c.hint))] : [...chats.slice(0, 6), ...cmds];
+  const cmds = [...paletteCommands(), ...(ui.active ? (ui.prompts || []).map((p) => ({ kind: 'prompt', label: `Prompt: ${p.name}`, hint: p.text.slice(0, 60), run: () => usePrompt(p) })) : [])];
+  const list = q ? [...cmds.filter((c) => hit(c.label)), ...chats.filter((c) => hit(c.label + ' ' + c.hint))] : [...chats.slice(0, 6), ...cmds.filter((c) => c.kind !== 'prompt')];
   pal.items = list.slice(0, 50);
   pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
   $('palList').innerHTML = pal.items.length
-    ? pal.items.map((it, i) => `<div class="pal-item ${i === pal.sel ? 'sel' : ''}" data-pal="${i}" role="option"><span class="pal-kind">${it.kind === 'chat' ? '💬' : '›'}</span><span class="pal-label">${esc(it.label)}</span>${it.hint ? `<span class="pal-hint">${esc(it.hint)}</span>` : ''}</div>`).join('')
+    ? pal.items.map((it, i) => `<div class="pal-item ${i === pal.sel ? 'sel' : ''}" data-pal="${i}" role="option"><span class="pal-kind">${it.kind === 'chat' ? '💬' : it.kind === 'prompt' ? '✎' : '›'}</span><span class="pal-label">${esc(it.label)}</span>${it.hint ? `<span class="pal-hint">${esc(it.hint)}</span>` : ''}</div>`).join('')
     : '<div class="pal-empty">Nothing matches.</div>';
   $('palList').querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 }
@@ -795,6 +804,7 @@ function open(id) {
   render();
   if (ui.pane === 'files') renderFiles();
   refreshWorktree(ui.sessions.get(id));
+  if (term.open) loadTerm();
   if (!phone.matches) $('input').focus(); // on a phone this would pop up the keyboard
 }
 function closeTab(id) {
@@ -809,6 +819,24 @@ async function send() {
   const s = ui.sessions.get(ui.active);
   const atts = ui.attachments;
   if ((!text && !atts.length) || !s) return;
+  if (s.status === 'working' && !s.demo) {
+    // Send it straight into the running turn; Claude reads it at its next step.
+    clearComposer();
+    ui.stick = true;
+    try {
+      await api(`sessions/${s.id}/message`, { body: { text, images: atts.map((a) => ({ data: a.data })) } });
+      atts.forEach((a) => URL.revokeObjectURL(a.url));
+      return;
+    } catch (e) {
+      if (e.status !== 409) {
+        toast(e.message);
+        $('input').value = text;
+        ui.attachments = atts;
+        return renderAttachments();
+      }
+      // The turn is wrapping up: fall through to the queue.
+    }
+  }
   if (s.status === 'working') {
     // Queue: each queued message is sent as its own turn once the current one ends.
     atts.forEach((a) => URL.revokeObjectURL(a.url)); // the queue keeps only the image data
@@ -894,10 +922,12 @@ function showMenu(x, y, s) {
     <button data-act="open">Open</button>
     <button data-act="pin">${s.pinned ? 'Unpin' : 'Pin to top'}</button>
     <button data-act="rename">Rename…</button>
+    <button data-act="fork" title="A new chat that starts from this conversation; this one is left as it is">Fork</button>
+    <button data-act="export">Export as Markdown</button>
     <button data-act="${s.status === 'closed' ? 'reopen' : 'close'}">${s.status === 'closed' ? 'Reopen' : 'Close session'}</button>
     <button data-act="delete">Delete…</button>`;
   m.style.left = `${Math.min(x, innerWidth - 180)}px`;
-  m.style.top = `${Math.min(y, innerHeight - 180)}px`;
+  m.style.top = `${Math.min(y, innerHeight - 240)}px`;
   m.hidden = false;
   m.onclick = async (e) => {
     const act = e.target.dataset.act;
@@ -909,6 +939,8 @@ function showMenu(x, y, s) {
         const t = prompt('Session title', s.title);
         if (t) await api(`sessions/${s.id}/patch`, { body: { title: t } });
       }
+      if (act === 'fork') await forkChat(s);
+      if (act === 'export') exportChat(s);
       if (act === 'close') await api(`sessions/${s.id}/patch`, { body: { status: 'closed' } });
       if (act === 'reopen') await api(`sessions/${s.id}/patch`, { body: { status: 'ready' } });
       if (act === 'delete' && confirm(`Delete “${s.title}” and its transcript? This cannot be undone.`)) await api(`sessions/${s.id}`, { method: 'DELETE' });
@@ -954,6 +986,7 @@ function bind() {
     renderList();
   });
   $('input').addEventListener('keydown', (e) => {
+    if (slashKey(e)) return;
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       send();
@@ -963,7 +996,9 @@ function bind() {
     $('send').classList.toggle('ready', !!($('input').value.trim() || ui.attachments.length));
     $('input').style.height = 'auto';
     $('input').style.height = Math.min($('input').scrollHeight, 200) + 'px';
+    renderSlash();
   });
+  $('input').addEventListener('blur', () => setTimeout(() => document.activeElement !== $('input') && hideSlash(), 150));
   $('send').onclick = send;
   $('input').addEventListener('paste', (e) => {
     const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
@@ -1001,6 +1036,8 @@ function bind() {
   $('compact').onclick = () => ui.active && api(`sessions/${ui.active}/compact`, { body: {} }).catch((e) => toast(e.message));
   $('chatHead').addEventListener('click', (e) => {
     if (e.target.id === 'stopBtn') api(`sessions/${ui.active}/stop`, { body: {} });
+    if (e.target.closest('#capsBtn')) openCaps(ui.sessions.get(ui.active));
+    if (e.target.closest('#schedBtn')) openSchedule(ui.sessions.get(ui.active));
     const w = e.target.closest('[data-wt]');
     if (w && !w.disabled) worktreeAction(w.dataset.wt);
   });
@@ -1011,6 +1048,11 @@ function bind() {
     if (b) {
       b.closest('.sg-btns').querySelectorAll('button').forEach((x) => (x.disabled = true));
       return actSuggestion(b.dataset.sgId, b.dataset.sgAct);
+    }
+    const fl = e.target.closest('[data-file]');
+    if (fl) {
+      e.preventDefault();
+      return openFile(fl.dataset.file);
     }
     const o = e.target.closest('[data-open]');
     if (o) {
@@ -1094,8 +1136,8 @@ function bind() {
     if (!f) return;
     if (f.dataset.dir) renderFiles(f.dataset.dir);
     else if (f.dataset.insert) {
-      $('input').value += ($('input').value ? ' ' : '') + '@' + f.dataset.insert;
-      $('input').focus();
+      if (ui.active) openFile(f.dataset.insert);
+      else mention(f.dataset.insert);
     }
   });
 
@@ -1173,6 +1215,10 @@ function bind() {
       e.preventDefault();
       return $('palette').hidden ? openPalette() : closePalette();
     }
+    if (e.ctrlKey && e.key === '`') {
+      e.preventDefault();
+      return toggleTerminal();
+    }
     if (!$('palette').hidden) return; // the palette has its own keys
     if (document.querySelector('dialog[open]')) return; // Esc closes the dialog, nothing else
     if (mod && e.key.toLowerCase() === 'f') {
@@ -1205,6 +1251,10 @@ function connect() {
     const s = JSON.parse(e.data);
     const prev = ui.sessions.get(s.id);
     ui.sessions.set(s.id, s);
+    if (ui.openWhenArrives === s.id) {
+      ui.openWhenArrives = null;
+      open(s.id);
+    }
     if (prev && prev.status === 'working' && s.status !== 'working') {
       flushQueue(s);
       refreshRepos();
@@ -1228,9 +1278,16 @@ function connect() {
     $('demoBadge').hidden = !d.demo;
     ui.settings = d.client;
     updateNotifyChip();
+    applyTermSetting();
     renderList();
     if (window.settingsChanged) window.settingsChanged();
   });
+  es.addEventListener('usage', (e) => renderUsage(JSON.parse(e.data)));
+  es.addEventListener('prompts', (e) => {
+    ui.prompts = JSON.parse(e.data);
+    if ($('promptsDialog').open) renderPrompts();
+  });
+  es.addEventListener('term', (e) => termEvent(JSON.parse(e.data)));
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();
@@ -1258,7 +1315,10 @@ async function init() {
   $('demoBadge').hidden = !st.demo;
   if (st.settings) ui.settings = st.settings;
   updateNotifyChip();
+  applyTermSetting();
   ui.authEnabled = !!st.authEnabled;
+  ui.prompts = st.prompts || [];
+  renderUsage(st.usage);
   st.sessions.forEach((s) => ui.sessions.set(s.id, s));
   const saved = JSON.parse(localStorage.getItem('tabs') || 'null');
   ui.openTabs = (saved ? saved.openTabs : st.openTabs).filter((id) => ui.sessions.has(id));

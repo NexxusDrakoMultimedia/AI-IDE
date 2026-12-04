@@ -12,11 +12,13 @@ let turns = 0;
 let cost = 0;
 const textOf = (c) => (typeof c === 'string' ? c : c.filter((b) => b.type === 'text').map((b) => b.text).join(''));
 const queue = [];
+// --fork-session makes the CLI start a new session id, as the real one does.
+const SID = process.argv.includes('--fork-session') ? 'fake-fork-session' : 'fake-session';
 let busy = false;
 function result(text) {
   cost += 0.001;
   out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
-  out({ type: 'result', subtype: 'success', result: text, session_id: 'fake-session', total_cost_usd: cost });
+  out({ type: 'result', subtype: 'success', result: text, session_id: SID, total_cost_usd: cost });
   busy = false;
   next();
 }
@@ -27,7 +29,7 @@ function next() {
   const c = m.message.content;
   turns++;
   images = Array.isArray(c) ? c.filter((b) => b.type === 'image').length : 0;
-  if (turns === 1) out({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: [{ name: 'docs', status: 'connected' }], slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
+  if (turns === 1) out({ type: 'system', subtype: 'init', session_id: SID, model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: [{ name: 'docs', status: 'connected' }], slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
   if (process.env.FAKE_USAGE) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1900000000 } });
   const text = textOf(c);
   if (/plain/.test(text)) {
