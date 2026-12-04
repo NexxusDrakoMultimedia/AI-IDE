@@ -63,7 +63,7 @@ const config = require('./lib/config');
 const PORT = config.get('port');
 const HOST = config.get('host');
 const BUILD = require('./package.json').version;
-const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
+const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 
 const clients = new Set();
 function broadcast(type, data) {
@@ -1196,7 +1196,7 @@ function serveStatic(req, res, url) {
 }
 
 // Pages a logged-out browser may load: the login page and what it needs.
-const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/sw.js', '/share.css', '/share.js', '/api/login', '/api/auth']);
+const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/sw.js', '/share.css', '/share.js', '/fonts/exo2-latin.woff2', '/fonts/exo2-latin-ext.woff2', '/fonts/orbitron-latin.woff2', '/api/login', '/api/auth']);
 // Approve or deny from a phone notification: the one-time link is the permission.
 const answerFromLink = (sid, aid, decision) => {
   runner.answer(sid, aid, decision, decision === 'deny' ? 'Denied from a notification.' : undefined);

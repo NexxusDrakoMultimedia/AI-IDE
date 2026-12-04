@@ -479,7 +479,7 @@ function renderRail() {
   }
   html += `<div class="rail-head">⌄ ◷ In progress · ${running.length ? running.length + ' running' : 'nothing running'}</div>`;
   html += running.length
-    ? running.map((r) => `<div class="run-item" data-id="${r.id}"><span class="spinner" style="width:10px;height:10px;border:2px solid #34353c;border-top-color:#e8833a;border-radius:50%;animation:spin .8s linear infinite"></span>${esc(r.icon)} ${esc(r.title)}</div>`).join('')
+    ? running.map((r) => `<div class="run-item" data-id="${r.id}"><span class="spinner" style="width:10px;height:10px;border:2px solid var(--line-2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite"></span>${esc(r.icon)} ${esc(r.title)}</div>`).join('')
     : '<div class="rail-sub">Nothing running in the background</div>';
   html += `<div class="rail-head">⌄ ✅ Shipped · ${ui.repos.reduce((n, r) => n + (r.pushed ? 1 : 0), 0)} · ${ui.repos.length} repos</div>`;
   html += ui.repos
@@ -951,7 +951,7 @@ function renderAttachments() {
 function toast(msg) {
   const el = document.createElement('div');
   el.textContent = msg;
-  el.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#2a2b31;border:1px solid #44454d;padding:8px 14px;border-radius:6px;z-index:20';
+  el.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:var(--raised);border:1px solid var(--line-2);padding:8px 14px;border-radius:6px;z-index:20';
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3500);
 }
@@ -1370,7 +1370,7 @@ function connect() {
   };
   es.onerror = () => {
     ui.esDropped = true;
-    $('machineName').parentElement.querySelector('.dot-green').style.background = '#e25c4b';
+    $('machineName').parentElement.querySelector('.dot-green').style.background = 'var(--danger)';
   };
 }
 
@@ -1416,5 +1416,5 @@ async function init() {
 }
 
 init().catch((e) => {
-  document.body.innerHTML = `<p style="padding:20px;color:#e25c4b">Could not reach the IDE server: ${esc(e.message)}</p>`;
+  document.body.innerHTML = `<p style="padding:20px;color:var(--danger)">Could not reach the IDE server: ${esc(e.message)}</p>`;
 });

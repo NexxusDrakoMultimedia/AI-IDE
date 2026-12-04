@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AGENTS.md (with CLAUDE.md pointing to it), CONTRIBUTING.md, CONTRIBUTORS.md, CODE_OF_CONDUCT.md, SECURITY.md, RELEASING.md and a pull request template.
 
 ### Changed
+- The page follows the Nexxus Drako Multimedia design system: black, maroon and gold, Orbitron headings and Exo 2 text (both bundled, so the page loads no outside fonts), a gold focus ring, and flat colour with no gradients or shadows. Success is shown in blue instead of green, so it stays distinct from danger for colour-blind people.
 - The licence is stated as GPL-3.0-or-later in `package.json` and the README, matching the LICENSE file's terms.
 
 ### Fixed

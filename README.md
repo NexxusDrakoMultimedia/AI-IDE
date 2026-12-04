@@ -261,7 +261,7 @@ Copyright © 2026 Nexxus Drako Multimedia.
 
 Claude Code IDE is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for details.
 
-Claude Code IDE is an independent project, not made or endorsed by Anthropic.
+Orbitron and Exo 2, the brand fonts, are bundled under the SIL Open Font License 1.1; their licences are in [public/fonts/](public/fonts/). Claude Code IDE is an independent project, not made or endorsed by Anthropic.
 
 ---
 
