@@ -1,24 +1,57 @@
 #!/usr/bin/env node
 'use strict';
-// Stands in for `claude -p --input-format stream-json ...` in tests. Reads one user message,
-// asks permission for a Write, then reports what it was told and how many images it saw.
+// Stands in for `claude -p --input-format stream-json ...` in tests. Echoes each user message
+// (as --replay-user-messages does). A message containing "plain" gets a streamed reply with no
+// tools; any other asks permission for a Write, then reports what it was told and how many
+// images it saw. FAKE_USAGE=1 also emits a rate_limit_event.
 const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 let images = 0;
+let turns = 0;
+let cost = 0;
+const textOf = (c) => (typeof c === 'string' ? c : c.filter((b) => b.type === 'text').map((b) => b.text).join(''));
+const queue = [];
+let busy = false;
+function result(text) {
+  cost += 0.001;
+  out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  out({ type: 'result', subtype: 'success', result: text, session_id: 'fake-session', total_cost_usd: cost });
+  busy = false;
+  next();
+}
+function next() {
+  if (busy || !queue.length) return;
+  busy = true;
+  const m = queue.shift();
+  const c = m.message.content;
+  turns++;
+  images = Array.isArray(c) ? c.filter((b) => b.type === 'image').length : 0;
+  if (turns === 1) out({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: [{ name: 'docs', status: 'connected' }], slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
+  if (process.env.FAKE_USAGE) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1900000000 } });
+  const text = textOf(c);
+  if (/plain/.test(text)) {
+    const reply = `echo: ${text}`;
+    out({ type: 'stream_event', event: { type: 'message_start' } });
+    out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
+    for (const part of [reply.slice(0, 4), reply.slice(4)]) out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } } });
+    setTimeout(() => result(reply), Number(process.env.FAKE_DELAY || 0));
+    return;
+  }
+  out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Write', input: { file_path: process.cwd() + '/x.txt', content: 'hi' } }] } });
+  out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: process.cwd() + '/x.txt', content: 'hi' }, permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], tool_use_id: 'tu1' } });
+}
 rl.on('line', (line) => {
   const m = JSON.parse(line);
   if (m.type === 'user') {
-    const c = m.message.content;
-    images = Array.isArray(c) ? c.filter((b) => b.type === 'image').length : 0;
-    out({ type: 'system', subtype: 'init', session_id: 'fake-session', model: 'fake-model' });
-    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tu1', name: 'Write', input: { file_path: process.cwd() + '/x.txt', content: 'hi' } }] } });
-    out({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: process.cwd() + '/x.txt', content: 'hi' }, permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }], tool_use_id: 'tu1' } });
+    out({ type: 'user', isReplay: true, message: m.message });
+    queue.push(m);
+    next();
   } else if (m.type === 'control_response') {
     const r = m.response.response;
-    const text = `decision=${r.behavior} images=${images} remembered=${r.updatedPermissions ? r.updatedPermissions.length : 0}`;
-    out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
-    out({ type: 'result', subtype: 'success', result: text, session_id: 'fake-session', total_cost_usd: 0.001 });
+    result(`decision=${r.behavior} images=${images} remembered=${r.updatedPermissions ? r.updatedPermissions.length : 0}`);
   }
 });
-rl.on('close', () => process.exit(0));
+let closed = false;
+rl.on('close', () => (closed = true));
+setInterval(() => closed && !busy && !queue.length && process.exit(0), 20);

@@ -14,6 +14,8 @@ const uploads = require('./lib/uploads');
 const worktree = require('./lib/worktree');
 const importer = require('./lib/import');
 const auth = require('./lib/auth');
+const files = require('./lib/files');
+const { toMarkdown } = require('./lib/exportmd');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
 const { execFile } = require('child_process');
@@ -39,6 +41,7 @@ function broadcast(type, data) {
   }
 }
 runner.onChange((s) => broadcast('session', s));
+runner.onUsage((u) => broadcast('usage', u));
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
 
@@ -304,6 +307,7 @@ async function api(req, res, url) {
       demo: config.get('demo'),
       settings: config.clientValues(),
       authEnabled: auth.enabled(),
+      usage: runner.usage(),
       sessions: st.sessions.map((s) => ({ ...s, running: runner.isRunning(s.id) })),
       openTabs: st.openTabs || [],
       activeTab: st.activeTab || null,
@@ -401,8 +405,21 @@ async function api(req, res, url) {
     const s = store.get(parts[1]);
     if (!s) return json(res, 404, { error: 'No such session' });
     const action = parts[2];
+    if (method === 'GET' && action === 'export.md') {
+      const name = `chat-${String(s.number).padStart(4, '0')}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'export'}.md`;
+      res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'no-store' });
+      return res.end(toMarkdown(s, { steps: url.searchParams.get('steps') !== '0' }));
+    }
+    if (method === 'GET' && action === 'file') {
+      try {
+        return json(res, 200, await files.read(s, url.searchParams.get('path')));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
     if (action === 'worktree') {
       if (!s.worktree) return json(res, 400, { error: 'This chat has no worktree' });
+      if (s.worktree.shared && method === 'POST') return json(res, 409, { error: `This fork shares the worktree of chat ${s.forkOf ? String(s.forkOf.number).padStart(4, '0') : 'it came from'}. Merge or remove it from that chat.` });
       if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)) });
       if (method !== 'POST') return json(res, 405, { error: 'Use GET or POST' });
       const body = await readBody(req);
@@ -428,7 +445,8 @@ async function api(req, res, url) {
     if (method === 'DELETE' && !action) {
       runner.stop(s.id);
       // Remove a clean worktree; one with uncommitted work stays on disk.
-      if (s.worktree && !s.worktree.removed) await worktree.remove(s.worktree).catch(() => {});
+      const sharedWith = s.worktree && store.sessions().some((o) => o.id !== s.id && o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
+      if (s.worktree && !s.worktree.removed && !sharedWith) await worktree.remove(s.worktree).catch(() => {});
       insights.stop(s.id);
       suggest.stop(s.id);
       store.remove(s.id);
@@ -442,7 +460,6 @@ async function api(req, res, url) {
           const text = String(body.text || '').trim();
           const hasImages = Array.isArray(body.images) && body.images.length > 0;
           if (!text && !hasImages) return json(res, 400, { error: 'Empty message' });
-          if (runner.isRunning(s.id)) return json(res, 409, { error: 'A turn is already running in this session' });
           let images = [];
           try {
             images = uploads.saveAll(body.images);
@@ -455,6 +472,9 @@ async function api(req, res, url) {
             uploads.removeAll(images);
             throw e;
           }
+        } else if (action === 'fork') {
+          const f = runner.fork(s.id);
+          return json(res, 201, { id: f.id, number: f.number });
         } else if (action === 'approval') {
           runner.answer(s.id, String(body.id || ''), String(body.decision || ''), body.message);
         } else if (action === 'stop') runner.stop(s.id);
