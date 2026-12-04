@@ -1358,6 +1358,11 @@ function connect() {
       if (canNotify() && Notification.permission === 'granted') new Notification('Daily budget reached', { body: msg });
     } catch {}
   });
+  // Demo mode was switched: new sample chats need a fresh page; removed ones only the repositories.
+  es.addEventListener('demo', (e) => {
+    if (JSON.parse(e.data).seeded) return location.reload();
+    refreshRepos();
+  });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();

@@ -55,7 +55,7 @@ Open http://127.0.0.1:4317. To try the UI without calling Claude:
 npm run demo
 ```
 
-A fresh install is seeded with demo sessions so the layout is populated. Seeded sessions answer with scripted demo turns; sessions you create run the real CLI. Start with `NO_SEED=1` for an empty list, or delete `data/state.json` to reset.
+A fresh install starts empty. Demo mode is only on when you choose it: `--demo` (or `npm run demo`), `DEMO=1`, or the switch in **Settings → Workspace**. Starting demo mode with no chats fills the list with sample chats and sample repositories, which answer with scripted turns and never call Claude. Turning demo mode off removes the sample chats, their tabs and the sample repositories under *Shipped*, and leaves the chats you made alone. `NO_SEED=1` keeps even demo mode empty.
 
 ## How it works
 
@@ -215,7 +215,8 @@ Each environment variable is a fallback that a value saved on the Settings page 
 | --- | --- | --- |
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | Where the server listens |
 | `IDE_DATA_DIR` | `./data` | Where chats and settings are stored |
-| `NO_SEED` | unset | Start with no demo chats |
+| `DEMO` | unset | Start in demo mode (scripted replies, sample chats in an empty list) |
+| `NO_SEED` | unset | Don't add sample chats, even in demo mode |
 | `IDE_ALLOWED_HOSTS` | unset | Extra host names the server answers to, comma-separated (for example a name in `/etc/hosts` that points at this machine). Not needed once a password is set |
 | `IDE_PASSWORD` | unset | A login password, as an alternative to setting one on the Settings page |
 | `IDE_ALLOW_NO_PASSWORD` | unset | Let the server listen on a network address without a password, for when something in front of it already handles login |

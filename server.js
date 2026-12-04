@@ -422,12 +422,25 @@ async function api(req, res, url) {
       const passwordChange = Object.prototype.hasOwnProperty.call(body, 'passwordHash');
       if (passwordChange && body.passwordHash === null && !process.env.IDE_PASSWORD && !isLoopback(HOST))
         return json(res, 400, { error: `The server listens on ${HOST}, so it needs a password. Restart it on 127.0.0.1 before removing the password.` });
+      const wasDemo = config.get('demo');
       try {
         config.update(body);
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
       if (!config.get('terminal')) terminal.closeAll(); // turning it off stops running commands
+      if (config.get('demo') !== wasDemo) {
+        // Demo mode off: the sample chats go. On, with no chats: the samples come in.
+        const { seeded, removed } = store.syncDemo();
+        for (const id of removed) {
+          runner.stop(id);
+          insights.stop(id);
+          suggest.stop(id);
+          terminal.close(id);
+          broadcast('removed', { id });
+        }
+        if (seeded || removed.length) broadcast('demo', { seeded, removed: removed.length });
+      }
       if (passwordChange) {
         // Everyone logs in again with the new password; this browser stays logged in.
         auth.logoutAll();
