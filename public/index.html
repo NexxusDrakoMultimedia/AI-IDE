@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121316">
+  <title>Claude Code IDE</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar">
+    <div class="traffic"><i></i><i></i><i></i></div>
+    <div class="titlebar-text" id="windowTitle">Claude Code IDE</div>
+  </header>
+
+  <div class="machinebar">
+    <span class="machine"><span class="dot-green"></span><b id="machineName">Machine</b></span>
+    <span class="demo-badge" id="demoBadge" hidden>Demo mode</span>
+    <button class="chip" id="notifyChip" hidden title="Get a notification when a chat finishes or needs you">🔔 Turn on notifications</button>
+    <button class="chip" id="minerShow" hidden title="Show the Prompt Miner">⛏ Prompt Miner</button>
+    <span class="spacer"></span>
+    <button class="chip usage" id="usageMeter" hidden></button>
+    <button class="chip budget-chip" id="budgetChip" hidden title="Today’s estimated spend is over your daily budget. Click for spend history."></button>
+    <button class="chip triage-chip" id="triageOpen" hidden title="Triage inbox: everything waiting on you (⌘J)"></button>
+    <button class="chip stopall-chip" id="stopAll" title="Stop every running turn, setup and check; pause schedules and queued chats">■ Stop everything</button>
+    <button class="chip palette-hint" id="paletteOpen" title="Command palette">⌘K</button>
+    <span class="clock" id="clock"></span>
+    <button class="icon-btn gear" id="openSettings" title="Settings (⌘,)">⚙</button>
+  </div>
+
+  <main class="ide">
+    <!-- Prompt Miner -->
+    <aside class="miner" id="miner">
+      <div class="miner-head">
+        <button class="icon-btn" id="minerCollapse" title="Hide the Prompt Miner">‹</button>
+        <b>Prompt Miner</b>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="minerRefresh" title="Refresh">↻</button>
+      </div>
+      <div class="miner-sub" id="minerSub"></div>
+      <div class="miner-body" id="minerBody"></div>
+    </aside>
+
+    <!-- Sessions list -->
+    <section class="sessions">
+      <div class="sessions-tabs">
+        <button class="stab" data-pane="files">🗀 Files</button>
+        <button class="stab active" data-pane="sessions">💬 Sessions</button>
+        <span class="spark">✳</span>
+        <span class="spacer"></span>
+        <button class="icon-btn" id="importOpen" title="Import chats from Claude Code">⤓</button>
+        <button class="icon-btn" id="newSession" title="New session (⌘N)">＋</button>
+      </div>
+      <label class="search">
+        <span>⌕</span>
+        <input id="search" placeholder="Search every session" autocomplete="off">
+        <kbd>⌘F</kbd>
+      </label>
+      <div class="tag-bar" id="tagBar" hidden></div>
+      <div class="session-list" id="sessionList"></div>
+      <div class="file-list" id="fileList" hidden></div>
+    </section>
+
+    <!-- Chat -->
+    <section class="chat">
+      <nav class="tabs" id="tabs"></nav>
+      <div class="chat-frame" id="chatFrame">
+        <div class="chat-head" id="chatHead"></div>
+        <div class="find-bar" id="findBar" hidden><span>⌕</span><input id="findInput" placeholder="Find in this chat" autocomplete="off" spellcheck="false"><span class="muted" id="findCount"></span>
+          <button class="icon-btn" id="findPrev" title="Previous (Shift+Return)">↑</button><button class="icon-btn" id="findNext" title="Next (Return)">↓</button><button class="icon-btn" id="findClose" title="Close (Esc)">✕</button></div>
+        <div class="asked" id="asked" hidden></div>
+        <div class="todos" id="todos" hidden></div>
+        <div class="transcript" id="transcript"></div>
+        <div class="empty" id="empty" hidden>
+          <div class="empty-mark">✳</div>
+          <p>Open a session on the left, or start a new one.</p>
+          <button class="btn-primary" id="emptyNew">New session</button>
+        </div>
+      </div>
+      <div class="preview" id="preview" hidden>
+        <div class="term-head"><b>Preview</b><select id="pvPort"></select><span class="spacer"></span>
+          <button class="icon-btn" id="pvReload" title="Reload (also after each turn)">↻</button><button class="icon-btn" id="pvWide" title="Make it bigger">⤢</button><a class="icon-btn" id="pvOpen" target="_blank" rel="noopener" title="Open in a new tab">↗</a><button class="icon-btn" id="pvClose" title="Close the preview">✕</button></div>
+        <iframe id="pvFrame" title="Dev server preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
+      </div>
+      <div class="term" id="term" hidden>
+        <div class="term-head"><b>Terminal</b><span class="term-cwd" id="termCwd"></span><span class="spacer"></span>
+          <button class="wt-btn" id="termStop" hidden>Stop ⌃C</button><button class="icon-btn" id="termClose" title="Hide the terminal (Ctrl+`)">✕</button></div>
+        <pre class="term-out" id="termOut"></pre>
+        <label class="term-line"><span>$</span><input id="termInput" autocomplete="off" spellcheck="false" autocapitalize="off"></label>
+      </div>
+      <div class="context-row" id="contextRow">
+        <span class="ctx-icon">▮</span>
+        <div class="ctx-bar"><div class="ctx-fill" id="ctxFill"></div></div>
+        <span class="ctx-label" id="ctxLabel"></span>
+        <button class="chip term-toggle" id="termToggle" title="Terminal (Ctrl+`)">❯_ Terminal</button>
+      </div>
+      <div class="cbar" id="cbar" hidden></div>
+      <div class="f5bar" id="f5bar" hidden></div>
+      <div class="fups" id="fups" hidden></div>
+      <div class="composer">
+        <div class="composer-main">
+          <div class="attach" id="attach" hidden></div>
+          <div class="slash-pop" id="slashPop" hidden role="listbox"></div>
+          <textarea id="input" rows="2" placeholder="Message Claude (paste or drop images)"></textarea>
+        </div>
+        <button class="icon-btn attach-btn" id="attachBtn" title="Attach images">📎</button>
+        <input type="file" id="attachFile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+        <div class="composer-side">
+          <button class="send" id="send" title="Send (Return)">↑</button>
+          <button class="compact" id="later" title="Send later (Alt+Return): after this turn. Shift-click or Alt+Shift+Return: after the checks pass" hidden>⏱ Later</button>
+          <button class="compact" id="compact" title="Compact the context">⊹ Compact</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right rail -->
+    <aside class="rail" id="rail"></aside>
+  </main>
+
+  <nav class="mnav" id="mnav" aria-label="Sections">
+    <button data-mpane="sessions">💬<span>Chats</span><i id="mnavBadge" hidden></i></button>
+    <button data-mpane="chat">✳<span>Chat</span></button>
+    <button data-mpane="miner">⛏<span>Insights</span></button>
+    <button data-mpane="rail">⎇<span>Repos</span></button>
+  </nav>
+
+  <dialog id="newDialog">
+    <form method="dialog" id="newForm">
+      <h3>New session</h3>
+      <label>Title <input name="title" placeholder="New chat"></label>
+      <label>Folder
+        <span class="folder-pick"><input name="cwd" id="newCwd" placeholder="/path/to/repo (defaults to the server's folder)" autocomplete="off" role="combobox" aria-controls="folderMenu" aria-expanded="false"><button type="button" class="wt-btn" id="browseBtn" title="Choose a folder">Browse…</button></span>
+        <span class="folder-menu" id="folderMenu" role="listbox" hidden></span></label>
+      <label>Icon <input name="icon" value="💬" maxlength="4"></label>
+      <label>First message <textarea name="text" rows="3" placeholder="What should Claude work on?"></textarea></label>
+      <div class="nc-row"><label>Start <select id="ncAfter"><option value="">Now</option></select></label><label id="ncAfterWhen" hidden>when it <select id="ncAfterWhenSel"><option value="merged">merges</option><option value="done">finishes its turn</option></select></label></div>
+      <label>Playbook <select id="ncPlaybook"><option value="">No playbook</option></select> <span class="hint">the first message becomes the playbook’s task</span></label>
+      <label class="check"><input type="checkbox" name="worktree" id="newWorktree"> Work in its own git worktree <span class="hint">its own branch and checkout, merged back when you choose</span></label>
+      <label class="check"><input type="checkbox" name="pinned"> Pin to the top</label>
+      <label class="check"><input type="checkbox" name="unattended"> Unattended <span class="hint">the unattended permission mode and a stricter watchdog</span></label>
+      <p class="form-error" id="newError"></p>
+      <menu>
+        <button type="button" id="newIssues" title="Pick open GitHub issues; each becomes a chat">From GitHub issues…</button><span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="btn-primary">Start</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="importDialog" class="wide">
+    <div class="dlg-head"><h3>Import chats from Claude Code</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="importDir"></p>
+    <label class="search"><span>⌕</span><input id="importSearch" placeholder="Filter by message or folder" autocomplete="off"></label>
+    <div class="import-list" id="importList"></div>
+    <p class="form-error" id="importError"></p>
+    <menu><span class="muted" id="importCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="importGo" disabled>Import</button></menu>
+  </dialog>
+
+  <dialog id="diffDialog" class="wide">
+    <div class="dlg-head"><h3 id="diffTitle">Changes</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="diffBody" class="diff-body"></div>
+  </dialog>
+
+  <dialog id="commitDialog">
+    <form method="dialog" id="commitForm">
+      <h3 id="commitTitle">Commit</h3>
+      <p class="muted" id="commitFiles"></p>
+      <label>Message <textarea name="message" id="commitMsg" rows="5" placeholder="What changed and why" spellcheck="true"></textarea></label>
+      <p class="form-error" id="commitError"></p>
+      <menu>
+        <button type="button" id="commitSuggest" title="Claude reads the diff and writes a message">✳ Write it for me</button>
+        <span class="spacer"></span>
+        <button value="cancel" formnovalidate>Cancel</button>
+        <button value="ok" class="btn-primary" id="commitGo">Commit all changes</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="capsDialog" class="wide">
+    <div class="dlg-head"><h3 id="capsTitle">Capabilities</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="capsBody" class="caps-body"></div>
+  </dialog>
+
+  <dialog id="fileDialog" class="wide file-dlg">
+    <div class="dlg-head"><h3 id="fileTitle">File</h3><span class="spacer"></span>
+      <button type="button" id="fileNext" hidden title="Jump to the next changed line">Next change ↓</button>
+      <button type="button" id="fileMention" title="Put @path in the message box">Mention in message</button>
+      <button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="fileMeta"></p>
+    <div id="fileBody" class="file-body"></div>
+  </dialog>
+
+  <dialog id="promptsDialog" class="wide">
+    <div class="dlg-head"><h3>Saved prompts</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="promptsList" class="prompts-list"></div>
+    <div id="promptForm" class="prompt-form" hidden>
+      <label>Name <input id="promptName" maxlength="80" placeholder="Review my changes"></label>
+      <label>Text <textarea id="promptText" rows="6" placeholder="What gets put in the message box"></textarea></label>
+      <p class="form-error" id="promptError"></p>
+      <menu><span class="spacer"></span><button type="button" id="promptCancel">Cancel</button><button type="button" class="btn-primary" id="promptSave">Save</button></menu>
+    </div>
+    <menu id="promptMenu"><span class="spacer"></span><button type="button" id="promptAdd" class="btn-primary">＋ New prompt</button></menu>
+  </dialog>
+
+  <dialog id="schedDialog">
+    <form method="dialog" id="schedForm" onsubmit="return false">
+      <h3 id="schedTitle">Schedule</h3>
+      <p class="muted">Sends this message to the chat on a schedule, as if you typed it. A run is skipped when the chat is busy or waiting on an approval.</p>
+      <label>Message <textarea id="schedText" rows="4" placeholder="Check CI on main and fix anything failing"></textarea></label>
+      <div class="sched-row">
+        <label>Every <select id="schedEvery"><option value="hourly">Hour</option><option value="daily">Day</option><option value="weekdays">Weekday</option><option value="weekly">Week</option></select></label>
+        <label id="schedDayRow">On <select id="schedDay"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></label>
+        <label>At <input type="time" id="schedTime" value="09:00" required></label>
+      </div>
+      <p class="hint" id="schedHint"></p>
+      <label class="check"><input type="checkbox" id="schedEnabled" checked> On</label>
+      <p class="muted" id="schedNext"></p>
+      <p class="form-error" id="schedError"></p>
+      <menu>
+        <button type="button" id="schedRemove" hidden>Remove schedule</button>
+        <span class="spacer"></span>
+        <button type="button" data-close-dialog>Cancel</button>
+        <button type="button" class="btn-primary" id="schedSave">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <dialog id="rewindDialog">
+    <div class="dlg-head"><h3>Rewind to before this message?</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <blockquote class="rw-quote" id="rewindQuote"></blockquote>
+    <p class="muted" id="rewindInfo"></p>
+    <div class="rw-files" id="rewindFilesList"></div>
+    <p class="form-error" id="rewindError"></p>
+    <menu class="rw-btns">
+      <button type="button" class="btn-primary" id="rewindBoth">Rewind the chat and the files</button>
+      <button type="button" id="rewindConv">Rewind the chat only</button>
+      <button type="button" id="rewindFiles">Rewind the files only</button>
+      <span class="spacer"></span><button type="button" data-close-dialog>Cancel</button>
+    </menu>
+  </dialog>
+
+  <dialog id="reviewDialog" class="wide review-dlg">
+    <div class="dlg-head"><h3>Review changes</h3><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="rv-head" id="reviewHead"></div>
+    <div class="rv-body" id="reviewBody"></div>
+  </dialog>
+
+  <dialog id="compareStartDialog">
+    <div class="dlg-head"><h3>Compare models</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">Sends the same message to 2–4 new chats, each with a different model in its own git worktree, so you can compare what each one changed, how long it took and what it cost.</p>
+    <label>Message <textarea id="cmpText" rows="4" placeholder="What should each model do?"></textarea></label>
+    <label>Repository folder <input id="cmpCwd" placeholder="/path/to/repo"></label>
+    <div class="cmp-models" id="cmpModels"></div>
+    <p class="form-error" id="cmpError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="cmpGo">Start</button></menu>
+  </dialog>
+
+  <dialog id="compareDialog" class="wide">
+    <div class="dlg-head"><h3>Model comparison</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="cmp-msg" id="compareMsg"></p>
+    <div id="compareBody"></div>
+  </dialog>
+
+  <section class="settings" id="settings" hidden aria-label="Settings">
+    <nav class="set-nav">
+      <div class="set-nav-head"><b>Settings</b><button class="icon-btn" id="closeSettings" title="Close (Esc)">✕</button></div>
+      <label class="search set-search"><span>⌕</span><input id="setSearch" placeholder="Search settings" autocomplete="off"></label>
+      <div id="setGroups"></div>
+      <p class="set-file" id="setFile"></p>
+    </nav>
+    <div class="set-main" id="setMain"></div>
+  </section>
+
+  <div class="palette" id="palette" hidden>
+    <div class="pal-box" role="dialog" aria-label="Command palette">
+      <input id="palInput" placeholder="Jump to a chat or run a command" autocomplete="off" spellcheck="false">
+      <div class="pal-list" id="palList" role="listbox"></div>
+      <div class="pal-foot">↑↓ to move · ⏎ to run · esc to close</div>
+    </div>
+  </div>
+
+  <dialog id="browseDialog" class="browse-dlg">
+    <div class="dlg-head"><h3>Choose a folder</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="browse-path"><button type="button" class="wt-btn" id="browseUp" title="Up one folder">↑</button><code id="browsePath"></code></div>
+    <div class="browse-list" id="browseList" role="listbox"></div>
+    <p class="form-error" id="browseError"></p>
+    <menu><label class="check muted"><input type="checkbox" id="browseHidden"> Show hidden</label><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="browseChoose">Choose this folder</button></menu>
+  </dialog>
+
+  <dialog id="doctorDialog">
+    <div class="dlg-head"><h3>Setup check</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="doctorBody"><p class="muted">Checking…</p></div>
+    <menu><button type="button" id="doctorDemo" hidden>Try the demo instead</button><span class="spacer"></span><button type="button" id="doctorAgain">Check again</button><button type="button" class="btn-primary" data-close-dialog>Done</button></menu>
+  </dialog>
+
+  <dialog id="triageDialog" class="wide triage-dlg">
+    <div class="dlg-head"><h3>Waiting on you <span class="muted" id="triageCount"></span></h3><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="triage" id="triageBody"></div>
+    <p class="triage-keys muted">J/K or ↑↓ next · A allow · D deny · R reply · V review · M merge · S snooze 30 min · ⏎ open · Esc close</p>
+  </dialog>
+
+  <dialog id="batchDialog" class="wide">
+    <div class="dlg-head"><h3>Start several chats</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <label>Tasks, one per line (a pasted Markdown checklist works) <textarea id="batchTasks" rows="8" placeholder="- [ ] Add a --json flag to the export command&#10;- [ ] Fix the flaky upload test&#10;- [ ] Write docs for the config file"></textarea></label>
+    <div class="batch-grid">
+      <label>Folder <input id="batchCwd" placeholder="/path/to/repo"></label>
+      <label>At most working at once <input id="batchConc" type="number" min="1" max="10" value="2"></label>
+      <label>Mode <select id="batchMode"><option value="">Default</option><option value="default">Ask every time</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan first</option><option value="dontAsk">Don’t ask</option></select></label>
+      <label>Model <input id="batchModel" placeholder="default"></label>
+    </div>
+    <label>Put before every task (optional) <textarea id="batchPrefix" rows="2" placeholder="Work on a new branch, keep the change small, run the tests before you finish."></textarea></label>
+    <label>Instructions for every chat (optional; added to Claude’s system prompt) <textarea id="batchInstr" rows="2" placeholder="Follow the repository’s CONTRIBUTING.md. Never change public APIs."></textarea></label>
+    <label class="check"><input type="checkbox" id="batchWorktree" checked> Each in its own git worktree</label>
+    <label class="check"><input type="checkbox" id="batchUnattended"> Unattended</label>
+    <p class="form-error" id="batchError"></p>
+    <menu><span class="muted" id="batchCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="batchGo">Start</button></menu>
+  </dialog>
+
+  <dialog id="prDialog" class="wide">
+    <div class="dlg-head"><h3>Open a pull request</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="prInfo"></p>
+    <label>Title <input id="prTitle"></label>
+    <label>Description <textarea id="prBody" rows="12"></textarea></label>
+    <label class="check"><input type="checkbox" id="prDraft"> Open as a draft</label>
+    <p class="form-error" id="prError"></p>
+    <menu><button type="button" id="prRedraft">✳ Draft it again</button><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="prGo">Push and open</button></menu>
+  </dialog>
+
+  <dialog id="secretsDialog" class="wide">
+    <div class="dlg-head"><h3 id="secretsTitle">Possible secrets found</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="secretsWhat"></p>
+    <div class="secrets-list" id="secretsList"></div>
+    <menu id="secretsActions"></menu>
+  </dialog>
+
+  <dialog id="repoDialog" class="wide">
+    <div class="dlg-head"><h3 id="repoTitle">Repository settings</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="repoBody"></div>
+    <p class="form-error" id="repoError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="repoSave">Save</button></menu>
+  </dialog>
+
+  <dialog id="stopAllDialog">
+    <div class="dlg-head"><h3>Stop everything?</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="stopAllBody"><p>Stops every running turn, worktree setup and check, expires open approvals, pauses scheduled chats and holds queued batch chats.</p>
+      <label class="check"><input type="checkbox" id="stopAllGrants"> Also forget every “Allow and remember” choice</label></div>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary danger" id="stopAllGo">Stop everything</button></menu>
+  </dialog>
+
+
+  <div class="catchup" id="catchup" hidden role="status"></div>
+
+  <dialog id="handoffDialog">
+    <div class="dlg-head"><h3>Send to another chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="hoWhat"></p>
+    <label>Chat <input id="hoFilter" placeholder="Filter by number, title or repository" autocomplete="off"></label>
+    <div class="ho-list" id="hoList"></div>
+    <label>Note to go with it (optional) <textarea id="hoNote" rows="2" placeholder="Use this in your change; the other chat found it."></textarea></label>
+    <label class="check"><input type="checkbox" id="hoNow"> If that chat is working, send it now as a mid-turn message <span class="hint">otherwise it waits as a follow-up until the turn ends</span></label>
+    <p class="form-error" id="hoError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="hoGo">Send</button></menu>
+  </dialog>
+
+  <dialog id="personaDialog" class="wide">
+    <div class="dlg-head"><h3 id="psTitle">Instructions for this chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <label>Instructions <span class="hint">added to Claude’s system prompt in every turn of this chat</span> <textarea id="psInstr" rows="5" placeholder="You are reviewing for security. Never edit files under vendor/."></textarea></label>
+    <label>Output style <span class="hint">the name of a Claude Code output style, such as Explanatory or Learning, or one of your own</span> <input id="psStyle" placeholder="default"></label>
+    <h4>Subagents for this chat <button type="button" class="mini-btn" id="psAdd">+ Add</button></h4>
+    <p class="muted">Claude can hand work to these, alongside the subagents of the repository and your account.</p>
+    <div id="psAgents"></div>
+    <p class="form-error" id="psError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="psSave">Save</button></menu>
+  </dialog>
+
+  <dialog id="issuesDialog" class="wide">
+    <div class="dlg-head"><h3>Start chats from GitHub issues</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="batch-grid">
+      <label>Repository folder <input id="isCwd" placeholder="/path/to/repo"></label>
+      <label>Search <input id="isQ" placeholder="for example: is:issue no:assignee"></label>
+      <label>Label <input id="isLabel" placeholder="bug"></label>
+      <label>&nbsp;<button type="button" class="wt-btn" id="isSearch">Search</button></label>
+    </div>
+    <div class="is-list" id="isList"></div>
+    <label>Put before every issue (optional) <textarea id="isPrefix" rows="2" placeholder="Keep the change small."></textarea></label>
+    <label>Instructions for every chat (optional) <textarea id="isInstr" rows="2"></textarea></label>
+    <div class="batch-grid">
+      <label>At most working at once <input id="isConc" type="number" min="1" max="10" value="2"></label>
+      <label class="check"><input type="checkbox" id="isWorktree" checked> Each in its own git worktree</label>
+      <label class="check"><input type="checkbox" id="isUnattended"> Unattended</label>
+    </div>
+    <p class="muted">Each chat’s pull request gets “Closes #N”. The issue text goes to Claude as quoted material, with secrets masked.</p>
+    <p class="form-error" id="isError"></p>
+    <menu><span class="muted" id="isCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="isGo" disabled>Start</button></menu>
+  </dialog>
+
+  <dialog id="wrapupDialog" class="wide">
+    <div class="dlg-head"><h3>Wrap up the day</h3><span class="spacer"></span><button class="icon-btn" id="wuRefresh" title="Look again">↻</button><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">Every chat’s worktree and what is left in it. Worktrees that are merged or have nothing to merge are selected; removing only ever removes those.</p>
+    <div class="wu-body" id="wuBody"></div>
+    <p class="form-error" id="wuError"></p>
+    <menu id="wuBtns"><span class="muted" id="wuCount"></span><span class="spacer"></span><button type="button" data-wu-act="archive">Archive</button><button type="button" data-wu-act="push">Push</button><button type="button" data-wu-act="merge">Merge</button><button type="button" class="btn-primary" data-wu-act="remove">Remove worktrees</button></menu>
+  </dialog>
+
+  <div class="ctxmenu" id="ctxmenu" hidden></div>
+
+  <dialog id="shotDialog">
+    <div class="dlg-head"><h3>Screenshot the preview <span class="muted" id="shotPort"></span></h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">The IDE opens the page in a headless Chrome, Chromium or Edge on the server machine and attaches the picture, so Claude can see what it built.</p>
+    <div class="nc-row"><label>Page <input id="shotPath" value="/" placeholder="/"></label><label>Size <select id="shotSize"><option value="desktop">Desktop 1280×800</option><option value="laptop">Laptop 1440×900</option><option value="tablet">Tablet 834×1112</option><option value="phone">Phone 390×844</option></select></label></div>
+    <label>Note for Claude (optional) <textarea id="shotNote" rows="2" placeholder="The header overlaps the menu on this page."></textarea></label>
+    <label class="check"><input type="checkbox" id="shotAuto"> Take one after every turn that changes front-end files</label>
+    <label class="check"><input type="checkbox" id="shotAutoSend"> …and send it to Claude to check <span class="hint">otherwise it is only kept in the chat</span></label>
+    <p class="form-error" id="shotError"></p>
+    <menu><span class="spacer"></span><button type="button" id="shotKeep">Keep in the chat</button><button type="button" class="btn-primary" id="shotSend">Send to Claude</button></menu>
+  </dialog>
+
+  <dialog id="playbookDialog" class="wide">
+    <div class="dlg-head"><h3>Playbooks</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">A playbook is a saved series of steps for a task. Each step waits for its gate (the turn before it, passing checks, or you pressing Resume) in the chat’s follow-up queue.</p>
+    <div class="nc-row"><label>Playbook <select id="pbSel"></select></label><span class="spacer"></span><button type="button" class="wt-btn" id="pbEditBtn">Edit</button><button type="button" class="wt-btn" id="pbNew">New…</button><button type="button" class="wt-btn danger" id="pbDelete">Delete</button></div>
+    <div id="pbRun">
+      <ol class="pb-steps" id="pbSteps"></ol>
+      <label>Task <textarea id="pbTask" rows="3" placeholder="What should Claude do? Fills {task} in the steps."></textarea></label>
+      <label class="check"><input type="checkbox" id="pbWorktree" checked> A new chat gets its own worktree</label>
+      <menu><span class="spacer"></span><button type="button" id="pbNewChat">Run in a new chat</button><button type="button" class="btn-primary" id="pbHere">Run in this chat</button></menu>
+    </div>
+    <div id="pbEdit" hidden>
+      <label>Name <input id="pbName" maxlength="80"></label>
+      <div class="pb-edit" id="pbEditSteps"></div>
+      <menu><button type="button" id="pbAddStep">Add a step</button><span class="spacer"></span><button type="button" id="pbCancel">Cancel</button><button type="button" class="btn-primary" id="pbSave">Save</button></menu>
+    </div>
+    <p class="form-error" id="pbError"></p>
+  </dialog>
+
+  <dialog id="splitDialog">
+    <div class="dlg-head"><h3>Split this branch</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted"><code id="spBranch"></code></p>
+    <p class="muted">Claude rewrites the branch as focused commits, one per topic. The IDE saves the branch and every file first, checks afterwards that the files are exactly as before with nothing left over, and can undo it.</p>
+    <label class="check"><input type="radio" name="spMode" value="commits" checked> Topic commits on this branch</label>
+    <label class="check"><input type="radio" name="spMode" value="stack"> Stacked pull requests <span class="hint">a branch per commit, pushed, each a draft PR on the one before</span></label>
+    <label>Topics (optional) <textarea id="spTopics" rows="3" placeholder="One per line, in order. Empty: Claude chooses."></textarea></label>
+    <p class="form-error" id="spError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="spGo">Split</button></menu>
+  </dialog>
+
+  <dialog id="reportDialog" class="wide">
+    <div class="dlg-head"><h3>Results</h3><select id="rpDays"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="rpBody"></div>
+  </dialog>
+
+  <dialog id="rulesDialog" class="wide">
+    <div class="dlg-head"><h3>Rules from corrections</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">What you keep doing by hand, as rules for Claude Code. Edit before saving; nothing changes until you press Save.</p>
+    <div id="ruBody"></div>
+  </dialog>
+
+  <dialog id="shareDialog">
+    <div class="dlg-head"><h3>Share this chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">A read-only page with your messages, Claude’s replies and the steps, secrets masked. Anyone with the link can read it without logging in, until it expires or you revoke it. It cannot send or change anything.</p>
+    <div class="nc-row"><label>Works for <select id="shExpires"><option value="1h">1 hour</option><option value="24h" selected>24 hours</option><option value="7d">7 days</option></select></label><label>Label <input id="shLabel" placeholder="for Sam" maxlength="80"></label></div>
+    <label class="check"><input type="checkbox" id="shDiff"> Include the changes (the diff)</label>
+    <div id="shResult" hidden class="sh-result"><input id="shUrl" readonly><button type="button" class="wt-btn" id="shCopy">Copy</button></div>
+    <p class="form-error" id="shError"></p>
+    <div id="shList"></div>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Close</button><button type="button" class="btn-primary" id="shGo">Create link</button></menu>
+  </dialog>
+
+  <script src="app.js"></script>
+  <script src="features.js"></script>
+  <script src="features2.js"></script>
+  <script src="features3.js"></script>
+  <script src="features4.js"></script>
+  <script src="features5.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>
