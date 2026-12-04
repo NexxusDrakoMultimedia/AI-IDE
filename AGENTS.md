@@ -4,7 +4,7 @@ Instructions for AI coding agents (and a fast orientation for humans) working in
 
 ## What this is
 
-Claude Code IDE is a browser workspace for running many Claude Code chats at once and keeping them safe while they run. A Node.js server (`server.js`, `lib/`) runs each message as a `claude -p` turn and serves a plain-JavaScript page (`public/`). It has no npm dependencies, and it is also built as a single executable for Linux (x64) and Windows (x64). It is made by Nexxus Drako Multimedia.
+AI IDE is a browser workspace for running many Claude Code chats at once and keeping them safe while they run. A Node.js server (`server.js`, `lib/`) runs each message as a `claude -p` turn and serves a plain-JavaScript page (`public/`). It has no npm dependencies, and it is also built as a single executable for Linux (x64) and Windows (x64). It is made by Nexxus Drako Multimedia.
 
 ## Commands
 

@@ -5,9 +5,9 @@
 
 const pkg = require('./package.json');
 
-const HELP = `Claude Code IDE ${pkg.version}
+const HELP = `AI IDE ${pkg.version}
 
-Usage: claude-code-ide [options]
+Usage: ai-ide [options]
 
   --port <n>         Port to listen on (default 4317, or PORT)
   --host <address>   Address to listen on (default 127.0.0.1, or HOST)

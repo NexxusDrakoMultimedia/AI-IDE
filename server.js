@@ -1,5 +1,5 @@
 'use strict';
-// Claude Code IDE server: static UI, JSON API and a server-sent event stream.
+// AI IDE server: static UI, JSON API and a server-sent event stream.
 // No dependencies. Start with `npm start` (real Claude Code) or `npm run demo`.
 
 const http = require('http');
@@ -516,7 +516,7 @@ async function api(req, res, url) {
     try {
       if (body.action === 'subscribe') return json(res, 200, { sub: webpush.add(body.subscription, body.label) });
       if (body.action === 'remove') return json(res, 200, { ok: webpush.remove(String(body.id || body.endpoint || '')) });
-      if (body.action === 'test') return json(res, 200, { sent: await webpush.sendAll({ title: 'Claude Code IDE', body: 'Notifications reach this device.', url: '/' }) });
+      if (body.action === 'test') return json(res, 200, { sent: await webpush.sendAll({ title: 'AI IDE', body: 'Notifications reach this device.', url: '/' }) });
     } catch (e) {
       return json(res, 400, { error: e.message });
     }
@@ -698,7 +698,7 @@ async function api(req, res, url) {
     return json(res, 200, spend.summary(days));
   }
   if (method === 'GET' && parts[0] === 'export') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="ai-ide-${new Date().toISOString().slice(0, 10)}.json"` });
     return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: url.searchParams.get('redact') === '0' ? store.sessions() : secrets.redactDeep(store.sessions()) }, null, 1));
   }
   if (method === 'POST' && parts[0] === 'demo-sessions' && parts[1] === 'remove') {
@@ -1295,7 +1295,7 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     fatalExit();
   });
   server.listen(PORT, HOST, () => {
-    console.log(`Claude Code IDE on ${url}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
+    console.log(`AI IDE on ${url}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
     console.log(`Data: ${config.get('dataDir')}`);
     if (!isLoopback(HOST)) console.log('Traffic is plain HTTP. Reach it over a VPN (for example Tailscale), an SSH tunnel or an HTTPS proxy, not the open internet.');
     if (open) platform.openUrl(url);

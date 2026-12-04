@@ -1,5 +1,5 @@
 'use strict';
-/* Claude Code IDE — client. Vanilla JS, talks to server.js over fetch + SSE. */
+/* AI IDE — client. Vanilla JS, talks to server.js over fetch + SSE. */
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -180,13 +180,13 @@ function renderChat() {
     $('transcript').innerHTML = '';
     $('ctxLabel').textContent = '';
     $('ctxFill').style.width = '0';
-    document.title = $('windowTitle').textContent = `Claude Code IDE — Build ${ui.build}`;
+    document.title = $('windowTitle').textContent = `AI IDE — Build ${ui.build}`;
     return;
   }
   const pct = Math.round((s.context.used / s.context.total) * 100);
   const working = s.status === 'working';
-  document.title = `${s.status === 'waiting' ? '● ' : ''}${s.title} — Claude Code IDE`;
-  $('windowTitle').textContent = `Claude Code IDE — Build ${ui.build} · ${s.title}`;
+  document.title = `${s.status === 'waiting' ? '● ' : ''}${s.title} — AI IDE`;
+  $('windowTitle').textContent = `AI IDE — Build ${ui.build} · ${s.title}`;
   $('chatHead').innerHTML = `
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
       ${s.capabilities ? `<button class="head-btn" id="capsBtn" title="Tools, MCP servers, slash commands and skills this chat can use">🧰 ${s.capabilities.tools.length} tools${s.capabilities.mcp.length ? ` · ${s.capabilities.mcp.length} MCP` : ''}</button>` : ''}
@@ -642,7 +642,7 @@ async function enableNotifications() {
   if (p === 'denied') toast('Notifications are blocked for this page. Allow them in your browser’s site settings.');
   else if (p === 'granted') {
     try {
-      new Notification('Claude Code IDE', { body: 'Notifications are on.', tag: 'ide-test' });
+      new Notification('AI IDE', { body: 'Notifications are on.', tag: 'ide-test' });
     } catch {
       toast('Notifications are allowed, but this browser only shows them for installed apps.');
     }

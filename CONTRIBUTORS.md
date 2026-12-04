@@ -1,6 +1,6 @@
 # Contributors
 
-Claude Code IDE is made by:
+AI IDE is made by:
 
 - **Pyra Drake** (Nexxus Drako): creator and maintainer.
 

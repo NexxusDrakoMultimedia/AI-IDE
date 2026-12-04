@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for wanting to help with Claude Code IDE. Everyone is welcome here; please read the [Code of Conduct](CODE_OF_CONDUCT.md) first.
+Thanks for wanting to help with AI IDE. Everyone is welcome here; please read the [Code of Conduct](CODE_OF_CONDUCT.md) first.
 
 ## Ways to help
 

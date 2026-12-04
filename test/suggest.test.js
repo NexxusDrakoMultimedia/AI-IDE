@@ -13,11 +13,11 @@ test('briefText renders the handoff like the card', () => {
     ask: 'esc interrupt note',
     justHappened: 'You pressed Esc.',
     carry: ['logs/2026-12-01.log'],
-    repo: { name: 'claude-code-ide', build: 213, uncommitted: 0 },
+    repo: { name: 'ai-ide', build: 213, uncommitted: 0 },
     leftBehind: 'portal check',
   });
   assert.match(t, /^Picking up from session 8806 \(Select Health payments\)\. Your ask: "esc interrupt note"/);
-  assert.match(t, /- Repo: claude-code-ide, Build 213, clean/);
+  assert.match(t, /- Repo: ai-ide, Build 213, clean/);
   assert.match(t, /- Left behind there: portal check; not carried over/);
 });
 

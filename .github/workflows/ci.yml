@@ -50,8 +50,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: linux-x64, exe: claude-code-ide }
-          - { os: windows-latest, target: win-x64, exe: claude-code-ide.exe }
+          - { os: ubuntu-latest, target: linux-x64, exe: ai-ide }
+          - { os: windows-latest, target: win-x64, exe: ai-ide.exe }
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -71,7 +71,7 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           if [ "$GITHUB_REF_TYPE" = tag ]; then label="$GITHUB_REF_NAME"; else label="v$version-${GITHUB_SHA::7}"; fi
-          name="claude-code-ide-$label-${{ matrix.target }}"
+          name="ai-ide-$label-${{ matrix.target }}"
           mkdir -p "out/$name"
           cp "dist/${{ matrix.exe }}" README.md LICENSE "out/$name/"
           cd out

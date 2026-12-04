@@ -12,7 +12,7 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     fetch(e.request).catch(
       () =>
-        new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Claude Code IDE</title><body style="font:16px system-ui;background:#121316;color:#e8e8ea;display:grid;place-items:center;min-height:100vh;margin:0"><main style="max-width:24rem;padding:1rem"><h1 style="font-size:1.2rem">The IDE is not reachable</h1><p>The server is stopped, or this device is off the network it is on. Try again once it is back.</p><button onclick="location.reload()" style="font:inherit;padding:.5rem 1rem">Try again</button></main>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        new Response('<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AI IDE</title><body style="font:16px system-ui;background:#121316;color:#e8e8ea;display:grid;place-items:center;min-height:100vh;margin:0"><main style="max-width:24rem;padding:1rem"><h1 style="font-size:1.2rem">The IDE is not reachable</h1><p>The server is stopped, or this device is off the network it is on. Try again once it is back.</p><button onclick="location.reload()" style="font:inherit;padding:.5rem 1rem">Try again</button></main>', { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
     )
   );
 });
@@ -22,11 +22,11 @@ self.addEventListener('push', (e) => {
   try {
     m = e.data ? e.data.json() : {};
   } catch {
-    m = { title: 'Claude Code IDE', body: e.data ? e.data.text() : '' };
+    m = { title: 'AI IDE', body: e.data ? e.data.text() : '' };
   }
   const actions = Array.isArray(m.actions) ? m.actions.slice(0, 2) : [];
   e.waitUntil(
-    self.registration.showNotification(m.title || 'Claude Code IDE', {
+    self.registration.showNotification(m.title || 'AI IDE', {
       body: m.body || '',
       tag: m.tag || undefined,
       renotify: !!m.tag,

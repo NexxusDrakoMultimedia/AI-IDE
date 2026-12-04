@@ -48,7 +48,7 @@ function bundle(entry = 'cli.js') {
     .join(',\n');
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   return `'use strict';
-// Claude Code IDE ${version}, bundled by scripts/bundle.js. Do not edit; edit the sources.
+// AI IDE ${version}, bundled by scripts/bundle.js. Do not edit; edit the sources.
 (function () {
 const __path = require('path');
 const __builtin = require;

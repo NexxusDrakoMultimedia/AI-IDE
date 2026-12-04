@@ -1,5 +1,5 @@
 {
-  "name": "claude-code-ide",
+  "name": "ai-ide",
   "version": "0.1.0",
   "description": "A multi-session desktop-style IDE for Claude Code: session list, tabbed chats, prompt miner and shipped-repo panel.",
   "main": "server.js",
@@ -19,6 +19,6 @@
     "postject": "1.0.0-alpha.6"
   },
   "bin": {
-    "claude-code-ide": "cli.js"
+    "ai-ide": "cli.js"
   }
 }

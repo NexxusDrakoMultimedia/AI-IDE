@@ -102,7 +102,7 @@ test('serves the page from the package, runs a chat turn and the terminal, keeps
     const index = await fetch(base + '/');
     assert.strictEqual(index.status, 200);
     assert.match(index.headers.get('content-type'), /text\/html/);
-    assert.match(await index.text(), /<title>Claude Code IDE<\/title>/);
+    assert.match(await index.text(), /<title>AI IDE<\/title>/);
     for (const f of ['app.js', 'features.js', 'features2.js', 'settings.js', 'styles.css', 'login.html', 'icon.svg', 'manifest.webmanifest']) {
       const r = await fetch(`${base}/${f}`);
       assert.strictEqual(r.status, 200, f);
@@ -164,7 +164,7 @@ test('--demo wins over a demo setting saved in Settings', async () => {
   child.stdout.on('data', (c) => (log += c));
   child.stderr.on('data', (c) => (log += c));
   try {
-    await until(() => /Claude Code IDE on .*\r?\n/.test(log));
+    await until(() => /AI IDE on .*\r?\n/.test(log));
     assert.match(log, /\(demo mode\)/, log);
   } finally {
     await stopProcess(child);
@@ -189,7 +189,7 @@ test('the executable keeps data in the user’s application data folder by defau
   const home = path.join(tmp, 'home');
   fs.mkdirSync(home, { recursive: true });
   const env = { HOME: home, USERPROFILE: home, XDG_DATA_HOME: path.join(home, 'xdg'), LOCALAPPDATA: path.join(home, 'local') };
-  const expected = process.platform === 'win32' ? path.join(home, 'local', 'ClaudeCodeIDE') : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'Claude Code IDE') : path.join(home, 'xdg', 'claude-code-ide');
+  const expected = process.platform === 'win32' ? path.join(home, 'local', 'AI-IDE') : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support', 'AI IDE') : path.join(home, 'xdg', 'ai-ide');
   const e = baseEnv(env);
   delete e.IDE_DATA_DIR;
   const child = spawn(EXE, ['--port', String(port), '--no-open'], { env: e, stdio: ['ignore', 'pipe', 'pipe'] });
