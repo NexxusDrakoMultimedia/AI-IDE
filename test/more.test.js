@@ -115,7 +115,7 @@ test('terminal runs commands in the chat folder, keeps cd, and Ctrl+C stops a co
   terminal.run(s, 'cd sub && echo hello');
   await until(() => events.some((e) => e.running === false));
   assert.match(terminal.state(s).buffer, /\$ cd sub && echo hello\nhello\n/);
-  assert.strictEqual(terminal.state(s).cwd, fs.realpathSync(path.join(dir, 'sub')));
+  assert.strictEqual(fs.realpathSync.native(terminal.state(s).cwd), fs.realpathSync.native(path.join(dir, 'sub')));
   events.length = 0;
   terminal.run(s, 'sleep 20');
   assert.throws(() => terminal.run(s, 'ls'), /still running/);

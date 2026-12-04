@@ -131,7 +131,7 @@ test('serves the page from the package, runs a chat turn and the terminal, keeps
       const st = await (await fetch(`${base}/api/sessions/${sid}/term`)).json();
       return !st.running && st.buffer.includes('term-ok') && st;
     });
-    assert.strictEqual(path.resolve(t.cwd), path.resolve(tmp), '`cd` carries over, as a path Node can use');
+    assert.strictEqual(fs.realpathSync.native(t.cwd), fs.realpathSync.native(tmp), '`cd` carries over, as a path Node can use');
   } finally {
     await stopProcess(child);
   }
