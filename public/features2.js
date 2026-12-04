@@ -47,7 +47,10 @@ async function setPref(key, value) {
   if (!s) return;
   if (value === '__other') {
     value = prompt('Model name or alias (for example claude-opus-5-5, sonnet)', (s.prefs && s.prefs.model) || '');
-    if (value === null) return renderComposerBar(s);
+    if (value === null) {
+      $('cbar').dataset.sig = ''; // repaint, so the select stops showing "Other…"
+      return renderComposerBar(s);
+    }
   }
   try {
     await api(`sessions/${s.id}/prefs`, { body: { [key]: value } });
@@ -157,17 +160,21 @@ const rv = { since: 'base', data: null, file: null };
 async function openReview(since) {
   const s = ui.sessions.get(ui.active);
   if (!s) return;
+  if (rv.session !== s.id) rv.since = 'base';
   rv.since = since || rv.since || 'base';
   rv.session = s.id;
   if (!$('reviewDialog').open) $('reviewDialog').showModal();
+  if (!rv.data || rv.data.session !== s.id) $('reviewHead').innerHTML = '';
   $('reviewBody').innerHTML = '<p class="muted">Reading changes…</p>';
   try {
     rv.data = await api(`sessions/${s.id}/changes?since=${encodeURIComponent(rv.since)}`);
   } catch (e) {
     rv.data = null;
+    $('reviewHead').innerHTML = '';
     $('reviewBody').innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
     return;
   }
+  rv.data.session = s.id;
   if (!rv.data.files.some((f) => f.path === rv.file)) rv.file = rv.data.files[0] ? rv.data.files[0].path : null;
   renderReview();
 }
@@ -274,15 +281,26 @@ async function keepCompare(id) {
   }
   if (st.uncommitted) return toast(`${shortModel(keep.compare.model)} has ${st.uncommitted} uncommitted file${st.uncommitted === 1 ? '' : 's'}. Open that chat and ask Claude to commit, then keep it.`);
   if (!st.ahead) return toast(`${shortModel(keep.compare.model)} has no commits to merge yet. Open that chat and ask Claude to commit its work.`);
+  const busy = [keep, ...others].filter((o) => o.status === 'working' || o.needsApproval);
+  if (busy.length) return toast(`Stop ${busy.map((o) => shortModel(o.compare.model)).join(', ')} first: ${busy.length === 1 ? 'it is' : 'they are'} still working.`);
   if (!confirm(`Merge ${shortModel(keep.compare.model)}’s commits into ${keep.worktree.baseBranch} and remove the other ${others.length} worktree${others.length === 1 ? '' : 's'}? Uncommitted work in those is deleted.`)) return;
   try {
     await api(`sessions/${id}/worktree`, { body: { action: 'merge' } });
-    for (const o of others) await api(`sessions/${o.id}/worktree`, { body: { action: 'remove', force: true } });
-    toast(`Kept ${shortModel(keep.compare.model)}`);
-    refreshRepos();
   } catch (e) {
     toast(e.message);
+    return renderCompare();
   }
+  // Remove the others one by one; one failing does not stop the rest.
+  const left = [];
+  for (const o of others) {
+    try {
+      await api(`sessions/${o.id}/worktree`, { body: { action: 'remove', force: true } });
+    } catch (e) {
+      left.push(`${shortModel(o.compare.model)} (${e.message})`);
+    }
+  }
+  toast(left.length ? `Kept ${shortModel(keep.compare.model)}. Could not remove: ${left.join('; ')}` : `Kept ${shortModel(keep.compare.model)}`);
+  refreshRepos();
   renderCompare();
 }
 
@@ -361,6 +379,7 @@ function applyFind(scroll = true) {
   }
   fd.i = Math.min(fd.i, Math.max(0, fd.hits.length - 1));
   $('findCount').textContent = fd.q.length < 2 ? '' : fd.hits.length ? `${fd.i + 1} of ${fd.hits.length}` : 'No matches';
+  fd.hits.forEach((m, i) => m.classList.toggle('cur', i === fd.i)); // keep the highlight on re-render
   if (scroll) showHit();
 }
 function showHit() {
@@ -481,13 +500,20 @@ function ccScopes() {
 async function renderCcFiles(el, reload = true) {
   cc.el = el;
   if (reload || !cc.data) {
+    if (!ccScopes().some((x) => x.v === cc.scope)) cc.scope = 'user'; // that repository has no chat any more
     el.innerHTML = '<div class="set-card"><i class="set-spin"></i> Reading files…</div>';
+    const scope = cc.scope;
+    let data;
     try {
-      cc.data = await api(`claude-config?scope=${cc.scope === 'user' ? 'user' : 'project'}${cc.scope === 'user' ? '' : `&repo=${encodeURIComponent(cc.scope)}`}`);
+      data = await api(`claude-config?scope=${scope === 'user' ? 'user' : 'project'}${scope === 'user' ? '' : `&repo=${encodeURIComponent(scope)}`}`);
     } catch (e) {
-      el.innerHTML = `<div class="set-card bad">${esc(e.message)}</div>`;
+      if (scope !== cc.scope) return;
+      // Keep the scope picker, so another scope can still be chosen.
+      el.innerHTML = `<div class="set-card"><label>Edit <select id="ccScope">${ccScopes().map((x) => `<option value="${esc(x.v)}" ${x.v === cc.scope ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label></div><div class="set-card bad">${esc(e.message)}</div>`;
       return;
     }
+    if (scope !== cc.scope) return; // the scope changed while this was loading
+    cc.data = data;
   }
   const d = cc.data;
   const fileKey = d.files.local ? cc.file : 'settings';
@@ -507,7 +533,7 @@ async function renderCcFiles(el, reload = true) {
       ${f.error ? `<p class="bad-text">${esc(f.error)}</p>` : ''}
       <p class="muted">One rule per line, such as <code>Bash(npm test:*)</code>, <code>Edit(src/**)</code>, <code>WebFetch(domain:docs.example.com)</code> or <code>mcp__github</code>. Deny wins over ask, ask over allow.</p>
       <div class="cc-perms">${['allow', 'ask', 'deny'].map((k) => `<label>${{ allow: 'Allow without asking', ask: 'Always ask', deny: 'Never allow' }[k]}<textarea class="cc-text" data-cc-perm="${k}" rows="6" spellcheck="false">${esc(lines(k))}</textarea></label>`).join('')}</div>
-      <div class="cc-row"><label>Default mode <select data-cc-perm="defaultMode">${['', 'default', 'acceptEdits', 'plan', 'dontAsk'].map((m) => `<option value="${m}" ${(dr.defaultMode !== undefined ? dr.defaultMode : perms.defaultMode) === m ? 'selected' : ''}>${m ? MODE_LABELS[m] : 'Not set'}</option>`).join('')}</select></label>
+      <div class="cc-row"><label>Default mode <select data-cc-perm="defaultMode">${[...new Set(['', 'default', 'acceptEdits', 'plan', 'dontAsk', dr.defaultMode !== undefined ? dr.defaultMode : perms.defaultMode || ''])].map((m) => `<option value="${m}" ${(dr.defaultMode !== undefined ? dr.defaultMode : perms.defaultMode) === m ? 'selected' : ''}>${m ? MODE_LABELS[m] || m : 'Not set'}</option>`).join('')}</select></label>
         <label class="grow">Extra folders Claude may use <textarea class="cc-text" data-cc-perm="additionalDirectories" rows="2" spellcheck="false">${esc(lines('additionalDirectories'))}</textarea></label></div>
       <div class="cc-actions"><button class="set-btn" data-cc-save="permissions" ${f.error ? 'disabled' : ''}>Save permission rules</button></div></div>
     <div class="set-card"><h3>Hooks</h3>
@@ -533,11 +559,15 @@ function mcpHtml() {
     .join('')}</ul>`;
 }
 async function loadMcp() {
+  const scope = cc.scope;
+  let r;
   try {
-    cc.mcp = await api('mcp', { body: { action: 'list', repo: cc.scope === 'user' ? undefined : cc.scope } });
+    r = await api('mcp', { body: { action: 'list', repo: scope === 'user' ? undefined : scope } });
   } catch (e) {
-    cc.mcp = { error: e.message };
+    r = { error: e.message };
   }
+  if (scope !== cc.scope) return; // a list for the scope shown before
+  cc.mcp = r;
   const box = document.getElementById('ccMcp');
   if (box) box.innerHTML = mcpHtml();
 }
@@ -739,7 +769,7 @@ function bindFeatures2() {
 bindFeatures2();
 
 /* ---------- over-budget chip: stays until tomorrow or until the budget is raised ---------- */
-let budgetTimer = null;
+var budgetTimer = null; // var: refreshBudget can run before this line does
 function refreshBudget() {
   clearTimeout(budgetTimer);
   budgetTimer = setTimeout(async () => {

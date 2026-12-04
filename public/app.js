@@ -66,6 +66,7 @@ async function api(path, opts = {}) {
 
 /* ---------- grouping ---------- */
 function groupOf(s, now = Date.now()) {
+  if (s.needsApproval) return 'waiting'; // even archived: it is blocked on you
   if (s.archived) return 'archived';
   if (s.status === 'closed') return now - (s.closedAt || s.lastActivity) < ui.settings.closedHours * 3600e3 ? 'closed' : null;
   if (s.pinned) return 'pinned';
@@ -1260,6 +1261,8 @@ function bind() {
     } else if (mod && e.key.toLowerCase() === 'w' && ui.active) {
       e.preventDefault();
       closeTab(ui.active);
+    } else if (e.key === 'Escape' && !dlg.open && !$('findBar').hidden) {
+      closeFind(); // Esc closes the find bar before it ever stops a turn
     } else if (e.key === 'Escape' && !dlg.open) {
       const s = ui.sessions.get(ui.active);
       if (s && s.status === 'working') api(`sessions/${s.id}/stop`, { body: {} });
