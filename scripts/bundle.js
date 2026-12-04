@@ -29,7 +29,7 @@ function collect(entry) {
       mods.set(id, { src: `module.exports = ${JSON.stringify(JSON.parse(src))};`, deps: {} });
       continue;
     }
-    src = src.replace(/^#!.*\n/, '\n'); // keep line numbers
+    src = src.replace(/^#!.*\r?\n/, '\n'); // keep line numbers; a Windows checkout may have CRLF
     const deps = {};
     for (const m of src.matchAll(REQ)) {
       const dep = resolveId(id, m[2]);

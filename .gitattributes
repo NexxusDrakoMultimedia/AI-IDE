@@ -1,0 +1,6 @@
+# Check text files out with LF on every OS. The tests compare file contents byte for byte,
+# and the bundler and executables expect the sources as they are in the repository.
+* text=auto eol=lf
+
+*.png binary
+*.woff2 binary

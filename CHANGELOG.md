@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Bundling and building the executable from a Windows checkout with CRLF line endings. A `.gitattributes` now checks text files out with LF on every OS.
+
 ## [0.1.0] - 2026-12-04
 
 The first release: a browser workspace for running many Claude Code chats at once and keeping them safe while they run. It has no npm dependencies and is also built as a single executable for Linux (x64) and Windows (x64).
