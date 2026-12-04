@@ -6,9 +6,19 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "demo": "DEMO=1 node server.js",
+    "demo": "node cli.js --demo",
+    "bundle": "node scripts/bundle.js",
+    "build:exe": "node scripts/build-exe.js",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=18" },
-  "license": "GPL-3.0"
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "GPL-3.0",
+  "devDependencies": {
+    "postject": "1.0.0-alpha.6"
+  },
+  "bin": {
+    "claude-code-ide": "cli.js"
+  }
 }

@@ -29,12 +29,11 @@ let previewStarted = null; // the proxy's port once it listens
 const { toMarkdown } = require('./lib/exportmd');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
-const { execFile } = require('child_process');
+const platform = require('./lib/platform');
 
 const config = require('./lib/config');
 const PORT = config.get('port');
 const HOST = config.get('host');
-const PUBLIC = path.join(__dirname, 'public');
 const BUILD = require('./package.json').version;
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' };
 
@@ -129,7 +128,7 @@ async function knownRepo(p) {
   for (const cwd of new Set(store.sessions().map((s) => s.cwd))) {
     if (!cwd || !fs.existsSync(cwd)) continue;
     const top = await gitlib.git(cwd, ['rev-parse', '--show-toplevel']);
-    if (top && path.resolve(top) === path.resolve(p)) return top;
+    if (top && path.resolve(top) === path.resolve(p)) return path.resolve(top);
   }
   return null;
 }
@@ -188,7 +187,7 @@ function guard(req) {
 
 function run(bin, args, timeout = 10000) {
   return new Promise((resolve) =>
-    execFile(bin, args, { timeout, env: process.env }, (err, stdout, stderr) =>
+    platform.execFileBin(bin, args, { timeout, env: process.env }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout || '').trim(), err: err ? (err.code === 'ENOENT' ? `${bin} was not found` : String(stderr || err.message).trim().slice(0, 300)) : null })
     )
   );
@@ -774,14 +773,19 @@ async function api(req, res, url) {
 }
 
 function serveStatic(req, res, url) {
-  const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
-  const file = path.resolve(PUBLIC, rel);
-  if (!file.startsWith(PUBLIC + path.sep)) return json(res, 403, { error: 'Forbidden' });
-  fs.readFile(file, (err, data) => {
-    if (err) return json(res, 404, { error: 'Not found' });
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
-    res.end(data);
-  });
+  let rel;
+  try {
+    rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+  } catch {
+    return json(res, 400, { error: 'Bad URL' });
+  }
+  // Only plain relative paths inside public/ (from the source tree, or inside the executable).
+  const parts = rel.split(/[\\/]/);
+  if (!rel || rel.includes('\0') || path.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel) || parts.some((p) => p === '..' || p === '')) return json(res, 403, { error: 'Forbidden' });
+  const data = platform.readPublic(parts.join('/'));
+  if (!data) return json(res, 404, { error: 'Not found' });
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(rel)] || 'application/octet-stream' });
+  res.end(data);
 }
 
 // Pages a logged-out browser may load: the login page and what it needs.
@@ -810,7 +814,9 @@ const server = http.createServer((req, res) => {
   } else serveStatic(req, res, url);
 });
 
-if (require.main === module) {
+// Start listening. With open, also open the IDE in the browser (the executable does this),
+// and if another copy is already on the port, open that one instead.
+function start({ open = false } = {}) {
   if (!isLoopback(HOST) && !auth.enabled() && !process.env.IDE_ALLOW_NO_PASSWORD) {
     console.error(`Refusing to listen on ${HOST} without a password: anyone who can reach it could run commands on this machine.
 Set one first: start on 127.0.0.1 and use Settings → Remote access, or set IDE_PASSWORD.
@@ -819,9 +825,20 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
   }
   store.load();
   if (previewProxyPort()) previewStarted = preview.start(previewProxyPort(), HOST) && previewProxyPort();
+  const shown = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST;
+  const url = `http://${shown}:${PORT}/`;
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use${open ? '. If the IDE is already running there, it opens now.' : '.'} To use another port, start with --port <number> (or PORT=<number>).`);
+      if (open) platform.openUrl(url);
+    } else console.error(`Could not listen on ${HOST}:${PORT}: ${e.message}`);
+    process.exit(1);
+  });
   server.listen(PORT, HOST, () => {
-    console.log(`Claude Code IDE on http://${HOST}:${PORT}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
+    console.log(`Claude Code IDE on ${url}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
+    console.log(`Data: ${config.get('dataDir')}`);
     if (!isLoopback(HOST)) console.log('Traffic is plain HTTP. Reach it over a VPN (for example Tailscale), an SSH tunnel or an HTTPS proxy, not the open internet.');
+    if (open) platform.openUrl(url);
   });
   const shutdown = () => {
     runner.stopAll();
@@ -833,7 +850,11 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  // Windows: Ctrl+Break, and closing the console window (which Node reports as SIGHUP).
+  if (process.platform === 'win32') for (const sig of ['SIGBREAK', 'SIGHUP']) process.on(sig, shutdown);
+  return server;
 }
+if (require.main === module) start();
 
 // The preview proxy runs only when the IDE is reachable from other machines (with a password).
 function previewProxyPort() {
@@ -841,4 +862,4 @@ function previewProxyPort() {
   return PREVIEW_PORT || PORT + 1;
 }
 
-module.exports = { server, hostName, isLoopback };
+module.exports = { server, start, hostName, isLoopback };
