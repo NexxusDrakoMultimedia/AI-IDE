@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- AGENTS.md (with CLAUDE.md pointing to it), CONTRIBUTING.md, CONTRIBUTORS.md, CODE_OF_CONDUCT.md, SECURITY.md, RELEASING.md and a pull request template.
+
+### Changed
+- The project is now called AI IDE. The executables are `ai-ide` and `ai-ide.exe`, and release archives are named `ai-ide-<version>-<platform>`. The data folder for new installs is `AI-IDE` on Windows and `ai-ide` on Linux; an existing `ClaudeCodeIDE` or `claude-code-ide` folder keeps being used, so upgrading keeps your chats.
+- A fresh install starts empty. The sample chats, and the sample repositories under *Shipped* and *In progress*, appear only in demo mode, which you turn on with `--demo`, `DEMO=1` or the Settings switch. Turning demo mode off, or starting without it, removes them and leaves your own chats alone.
+- The page follows the Nexxus Drako Multimedia design system: black, maroon and gold, Orbitron headings and Exo 2 text (both bundled, so the page loads no outside fonts), a gold focus ring, and flat colour with no gradients or shadows. Success is shown in blue instead of green, so it stays distinct from danger for colour-blind people.
+- The licence is stated as GPL-3.0-or-later in `package.json` and the README, matching the LICENSE file's terms.
+
+### Fixed
+- Bundling and building the executable from a Windows checkout with CRLF line endings. A `.gitattributes` now checks text files out with LF on every OS.
+
 ## [0.1.0] - 2026-12-04
 
 The first release: a browser workspace for running many Claude Code chats at once and keeping them safe while they run. It has no npm dependencies and is also built as a single executable for Linux (x64) and Windows (x64).
@@ -84,5 +98,6 @@ The first release: a browser workspace for running many Claude Code chats at onc
 - A Host allowlist against DNS rebinding. Writes must be JSON from the IDE's own origin.
 - Approval links and share links are the only pages that work without logging in, and only a hash of each link's token is stored.
 
-[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/releases/tag/v0.1.0

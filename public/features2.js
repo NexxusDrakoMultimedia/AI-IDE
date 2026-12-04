@@ -419,10 +419,12 @@ async function editTags(s) {
 
 /* ---------- spend history (Settings → Account & usage) ---------- */
 const SPEND_KINDS = [
-  ['chat', 'Chat turns', '#338ced'],
-  ['miner', 'Prompt Miner', '#e76624'],
-  ['topic', 'Topic checks', '#00a888'],
-  ['commit', 'Commit messages', '#d28e05'],
+  // Literal values because SVG fill attributes can't read CSS variables: brand gold, then
+  // neutrals that differ in lightness, so the stacked series stay apart without a third hue.
+  ['chat', 'Chat turns', '#ffd900'],
+  ['miner', 'Prompt Miner', '#e3dcdc'],
+  ['topic', 'Topic checks', '#9c8f8f'],
+  ['commit', 'Commit messages', '#5e5252'],
 ];
 async function renderSpend(el, days = Number(localStorage.getItem('spendDays')) || 30) {
   el.innerHTML = '<div class="set-card"><i class="set-spin"></i> Loading spend history…</div>';

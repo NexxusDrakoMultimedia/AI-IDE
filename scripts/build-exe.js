@@ -4,7 +4,7 @@
 // applications: the bundled server plus every file in public/ as embedded assets, injected
 // into a copy of the Node binary running this script.
 // Usage: npm run build:exe   (needs Node 20.12 or newer, and `npm install` for postject)
-// Output: dist/claude-code-ide (Linux, macOS) or dist/claude-code-ide.exe (Windows)
+// Output: dist/ai-ide (Linux, macOS) or dist/ai-ide.exe (Windows)
 
 const fs = require('fs');
 const path = require('path');
@@ -44,7 +44,7 @@ function removeWindowsSignature(exe) {
 async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 20 || (major === 20 && minor < 12)) throw new Error(`Node ${process.versions.node} cannot embed the page's files; use Node 20.12 or newer (22 recommended).`);
-  const exe = path.join(DIST, process.platform === 'win32' ? 'claude-code-ide.exe' : 'claude-code-ide');
+  const exe = path.join(DIST, process.platform === 'win32' ? 'ai-ide.exe' : 'ai-ide');
   fs.mkdirSync(DIST, { recursive: true });
 
   const main = path.join(DIST, 'bundle.js');

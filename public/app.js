@@ -1,5 +1,5 @@
 'use strict';
-/* Claude Code IDE — client. Vanilla JS, talks to server.js over fetch + SSE. */
+/* AI IDE — client. Vanilla JS, talks to server.js over fetch + SSE. */
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -180,13 +180,13 @@ function renderChat() {
     $('transcript').innerHTML = '';
     $('ctxLabel').textContent = '';
     $('ctxFill').style.width = '0';
-    document.title = $('windowTitle').textContent = `Claude Code IDE — Build ${ui.build}`;
+    document.title = $('windowTitle').textContent = `AI IDE — Build ${ui.build}`;
     return;
   }
   const pct = Math.round((s.context.used / s.context.total) * 100);
   const working = s.status === 'working';
-  document.title = `${s.status === 'waiting' ? '● ' : ''}${s.title} — Claude Code IDE`;
-  $('windowTitle').textContent = `Claude Code IDE — Build ${ui.build} · ${s.title}`;
+  document.title = `${s.status === 'waiting' ? '● ' : ''}${s.title} — AI IDE`;
+  $('windowTitle').textContent = `AI IDE — Build ${ui.build} · ${s.title}`;
   $('chatHead').innerHTML = `
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
       ${s.capabilities ? `<button class="head-btn" id="capsBtn" title="Tools, MCP servers, slash commands and skills this chat can use">🧰 ${s.capabilities.tools.length} tools${s.capabilities.mcp.length ? ` · ${s.capabilities.mcp.length} MCP` : ''}</button>` : ''}
@@ -479,7 +479,7 @@ function renderRail() {
   }
   html += `<div class="rail-head">⌄ ◷ In progress · ${running.length ? running.length + ' running' : 'nothing running'}</div>`;
   html += running.length
-    ? running.map((r) => `<div class="run-item" data-id="${r.id}"><span class="spinner" style="width:10px;height:10px;border:2px solid #34353c;border-top-color:#e8833a;border-radius:50%;animation:spin .8s linear infinite"></span>${esc(r.icon)} ${esc(r.title)}</div>`).join('')
+    ? running.map((r) => `<div class="run-item" data-id="${r.id}"><span class="spinner" style="width:10px;height:10px;border:2px solid var(--line-2);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite"></span>${esc(r.icon)} ${esc(r.title)}</div>`).join('')
     : '<div class="rail-sub">Nothing running in the background</div>';
   html += `<div class="rail-head">⌄ ✅ Shipped · ${ui.repos.reduce((n, r) => n + (r.pushed ? 1 : 0), 0)} · ${ui.repos.length} repos</div>`;
   html += ui.repos
@@ -642,7 +642,7 @@ async function enableNotifications() {
   if (p === 'denied') toast('Notifications are blocked for this page. Allow them in your browser’s site settings.');
   else if (p === 'granted') {
     try {
-      new Notification('Claude Code IDE', { body: 'Notifications are on.', tag: 'ide-test' });
+      new Notification('AI IDE', { body: 'Notifications are on.', tag: 'ide-test' });
     } catch {
       toast('Notifications are allowed, but this browser only shows them for installed apps.');
     }
@@ -951,7 +951,7 @@ function renderAttachments() {
 function toast(msg) {
   const el = document.createElement('div');
   el.textContent = msg;
-  el.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#2a2b31;border:1px solid #44454d;padding:8px 14px;border-radius:6px;z-index:20';
+  el.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:var(--raised);border:1px solid var(--line-2);padding:8px 14px;border-radius:6px;z-index:20';
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3500);
 }
@@ -1358,6 +1358,11 @@ function connect() {
       if (canNotify() && Notification.permission === 'granted') new Notification('Daily budget reached', { body: msg });
     } catch {}
   });
+  // Demo mode was switched: new sample chats need a fresh page; removed ones only the repositories.
+  es.addEventListener('demo', (e) => {
+    if (JSON.parse(e.data).seeded) return location.reload();
+    refreshRepos();
+  });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();
@@ -1370,7 +1375,7 @@ function connect() {
   };
   es.onerror = () => {
     ui.esDropped = true;
-    $('machineName').parentElement.querySelector('.dot-green').style.background = '#e25c4b';
+    $('machineName').parentElement.querySelector('.dot-green').style.background = 'var(--danger)';
   };
 }
 
@@ -1416,5 +1421,5 @@ async function init() {
 }
 
 init().catch((e) => {
-  document.body.innerHTML = `<p style="padding:20px;color:#e25c4b">Could not reach the IDE server: ${esc(e.message)}</p>`;
+  document.body.innerHTML = `<p style="padding:20px;color:var(--danger)">Could not reach the IDE server: ${esc(e.message)}</p>`;
 });

@@ -29,7 +29,7 @@ function collect(entry) {
       mods.set(id, { src: `module.exports = ${JSON.stringify(JSON.parse(src))};`, deps: {} });
       continue;
     }
-    src = src.replace(/^#!.*\n/, '\n'); // keep line numbers
+    src = src.replace(/^#!.*\r?\n/, '\n'); // keep line numbers; a Windows checkout may have CRLF
     const deps = {};
     for (const m of src.matchAll(REQ)) {
       const dep = resolveId(id, m[2]);
@@ -48,7 +48,7 @@ function bundle(entry = 'cli.js') {
     .join(',\n');
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
   return `'use strict';
-// Claude Code IDE ${version}, bundled by scripts/bundle.js. Do not edit; edit the sources.
+// AI IDE ${version}, bundled by scripts/bundle.js. Do not edit; edit the sources.
 (function () {
 const __path = require('path');
 const __builtin = require;

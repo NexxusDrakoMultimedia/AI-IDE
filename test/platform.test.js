@@ -14,14 +14,23 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-plat-'));
 test('data folder: IDE_DATA_DIR, the source tree, or the user’s app data folder when packaged', () => {
   assert.strictEqual(platform.dataDir({ IDE_DATA_DIR: tmp }, 'linux', true), path.resolve(tmp));
   assert.strictEqual(platform.dataDir({}, 'linux', false), path.join(platform.ROOT, 'data'));
-  assert.strictEqual(platform.dataDir({ XDG_DATA_HOME: '/x' }, 'linux', true), path.join('/x', 'claude-code-ide'));
-  assert.strictEqual(platform.dataDir({}, 'linux', true), path.join(os.homedir(), '.local', 'share', 'claude-code-ide'));
-  assert.strictEqual(platform.dataDir({ LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, 'win32', true), path.join('C:\\Users\\a\\AppData\\Local', 'ClaudeCodeIDE'));
+  assert.strictEqual(platform.dataDir({ XDG_DATA_HOME: '/x' }, 'linux', true), path.join('/x', 'ai-ide'));
+  assert.strictEqual(platform.dataDir({}, 'linux', true), path.join(os.homedir(), '.local', 'share', 'ai-ide'));
+  assert.strictEqual(platform.dataDir({ LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local' }, 'win32', true), path.join('C:\\Users\\a\\AppData\\Local', 'AI-IDE'));
   assert.match(platform.dataDir({}, 'darwin', true), /Application Support/);
 });
 
+test('data folder: a folder from before the rename is kept until one under the new name exists', () => {
+  const xdg = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-xdg-'));
+  assert.strictEqual(platform.dataDir({ XDG_DATA_HOME: xdg }, 'linux', true), path.join(xdg, 'ai-ide'));
+  fs.mkdirSync(path.join(xdg, 'claude-code-ide'));
+  assert.strictEqual(platform.dataDir({ XDG_DATA_HOME: xdg }, 'linux', true), path.join(xdg, 'claude-code-ide'));
+  fs.mkdirSync(path.join(xdg, 'ai-ide'));
+  assert.strictEqual(platform.dataDir({ XDG_DATA_HOME: xdg }, 'linux', true), path.join(xdg, 'ai-ide'));
+});
+
 test('page files are read from public/ and nothing outside it is reachable through readPublic', () => {
-  assert.ok(platform.readPublic('index.html').toString().includes('<title>Claude Code IDE</title>'));
+  assert.ok(platform.readPublic('index.html').toString().includes('<title>AI IDE</title>'));
   assert.strictEqual(platform.readPublic('nope.html'), null);
   for (const bad of ['../package.json', '..\\package.json', '/etc/passwd', 'C:/x', 'a//b', '']) assert.strictEqual(platform.readPublic(bad), null, bad);
 });

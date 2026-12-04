@@ -1,6 +1,6 @@
-# Claude Code IDE
+# AI IDE
 
-![Claude Code IDE](docs/screenshot.png)
+![AI IDE](docs/screenshot.png)
 
 A multi-session workspace for Claude Code, in the browser. Run many Claude Code chats side by side, see at a glance which ones are waiting on you, and keep each chat's original ask in view.
 
@@ -18,13 +18,13 @@ A multi-session workspace for Claude Code, in the browser. Run many Claude Code 
 
 Every CI run builds single-file executables for **Linux (x64)** and **Windows (x64)**: open the run under *Actions*, then *Artifacts*. Releases are on the repository's *Releases* page; what changed in each is in [CHANGELOG.md](CHANGELOG.md). Each one has Node and the whole IDE inside it, so the machine needs no Node, only the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) signed in (and `git` for the git features).
 
-- **Linux:** unpack, then run `./claude-code-ide`.
-- **Windows:** unzip, then double-click `claude-code-ide.exe`. Windows SmartScreen may warn because the file isn't code-signed: choose *More info* → *Run anyway*. Install [Git for Windows](https://git-scm.com/download/win) for the terminal (it runs commands with Git Bash, as Claude Code does) and the git features. A `claude` installed with npm (`claude.cmd`) or the native installer (`claude.exe`) both work.
+- **Linux:** unpack, then run `./ai-ide`.
+- **Windows:** unzip, then double-click `ai-ide.exe`. Windows SmartScreen may warn because the file isn't code-signed: choose *More info* → *Run anyway*. Install [Git for Windows](https://git-scm.com/download/win) for the terminal (it runs commands with Git Bash, as Claude Code does) and the git features. A `claude` installed with npm (`claude.cmd`) or the native installer (`claude.exe`) both work.
 
-It opens in your browser and keeps running in its window or terminal; close that, or press Ctrl+C, to stop it. Running it again while it is running just opens the browser. Chats and settings are kept in `%LOCALAPPDATA%\ClaudeCodeIDE` on Windows and `~/.local/share/claude-code-ide` on Linux (`$XDG_DATA_HOME` if set), not next to the executable.
+It opens in your browser and keeps running in its window or terminal; close that, or press Ctrl+C, to stop it. Running it again while it is running just opens the browser. Chats and settings are kept in `%LOCALAPPDATA%\AI-IDE` on Windows and `~/.local/share/ai-ide` on Linux (`$XDG_DATA_HOME` if set), not next to the executable. If you used it when it was called Claude Code IDE, its old folder (`ClaudeCodeIDE` or `claude-code-ide`) keeps being used until a folder under the new name exists.
 
 ```
-claude-code-ide [--port 4317] [--host 127.0.0.1] [--data-dir <dir>] [--claude <path>] [--demo] [--no-open] [--version] [--help]
+ai-ide [--port 4317] [--host 127.0.0.1] [--data-dir <dir>] [--claude <path>] [--demo] [--no-open] [--version] [--help]
 ```
 
 `--demo` and `--claude` win over what Settings has saved, for that run (Settings shows *From the command line*). A relative `--claude` path is taken from the folder you ran the command in. If the executable was double-clicked on Windows and cannot start (say the port is taken by something else), its window waits for Enter so you can read why.
@@ -39,7 +39,7 @@ npm install
 npm run build:exe
 ```
 
-This bundles the server into one file (`scripts/bundle.js`), embeds `public/` as assets, and injects both into a copy of the running Node with [postject](https://github.com/nodejs/postject), giving `dist/claude-code-ide` or `dist/claude-code-ide.exe`. postject is the only package, and only for building; the IDE itself still uses none.
+This bundles the server into one file (`scripts/bundle.js`), embeds `public/` as assets, and injects both into a copy of the running Node with [postject](https://github.com/nodejs/postject), giving `dist/ai-ide` or `dist/ai-ide.exe`. postject is the only package, and only for building; the IDE itself still uses none.
 
 ## Run it
 
@@ -55,7 +55,7 @@ Open http://127.0.0.1:4317. To try the UI without calling Claude:
 npm run demo
 ```
 
-A fresh install is seeded with demo sessions so the layout is populated. Seeded sessions answer with scripted demo turns; sessions you create run the real CLI. Start with `NO_SEED=1` for an empty list, or delete `data/state.json` to reset.
+A fresh install starts empty. Demo mode is only on when you choose it: `--demo` (or `npm run demo`), `DEMO=1`, or the switch in **Settings → Workspace**. Starting demo mode with no chats fills the list with sample chats and sample repositories, which answer with scripted turns and never call Claude. Turning demo mode off removes the sample chats, their tabs and the sample repositories under *Shipped*, and leaves the chats you made alone. `NO_SEED=1` keeps even demo mode empty.
 
 ## How it works
 
@@ -215,7 +215,8 @@ Each environment variable is a fallback that a value saved on the Settings page 
 | --- | --- | --- |
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | Where the server listens |
 | `IDE_DATA_DIR` | `./data` | Where chats and settings are stored |
-| `NO_SEED` | unset | Start with no demo chats |
+| `DEMO` | unset | Start in demo mode (scripted replies, sample chats in an empty list) |
+| `NO_SEED` | unset | Don't add sample chats, even in demo mode |
 | `IDE_ALLOWED_HOSTS` | unset | Extra host names the server answers to, comma-separated (for example a name in `/etc/hosts` that points at this machine). Not needed once a password is set |
 | `IDE_PASSWORD` | unset | A login password, as an alternative to setting one on the Settings page |
 | `IDE_ALLOW_NO_PASSWORD` | unset | Let the server listen on a network address without a password, for when something in front of it already handles login |
@@ -239,12 +240,7 @@ With a password set, every page and API call needs a login cookie (HttpOnly, Sam
 
 ## Releasing
 
-Versions follow [Semantic Versioning](https://semver.org/) and changes are recorded in [CHANGELOG.md](CHANGELOG.md) in the [Keep a Changelog](https://keepachangelog.com/) format. To release:
-
-1. Move the *Unreleased* entries into a new `## [x.y.z] - YYYY-MM-DD` section, add its link at the bottom, and set `"version"` in `package.json` to `x.y.z`.
-2. Merge that to `main`, then tag the merge commit `vx.y.z` and push the tag.
-
-CI then builds and tests both executables and publishes them as a GitHub release, with the version's changelog section as its notes (`scripts/release-notes.js`). It refuses a tag that is not a version, does not match `package.json`, or has no dated changelog section. A version with a suffix such as `-rc.1` is published as a pre-release.
+Versions follow [Semantic Versioning](https://semver.org/) and changes are recorded in [CHANGELOG.md](CHANGELOG.md). Pushing a `v*` tag builds both executables and publishes them as a GitHub release; [RELEASING.md](RELEASING.md) has the steps.
 
 ## Tests
 
@@ -252,6 +248,22 @@ CI then builds and tests both executables and publishes them as a GitHub release
 npm test
 ```
 
-The tests use a stand-in for the CLI (`test/fixtures/fake-claude.js`) and temporary git repositories, so they need `git` but not Claude Code or an account. `test/package.test.js` starts the bundled app as its own process and checks the page, a chat turn, the terminal and the data folder; with `IDE_EXE=dist/claude-code-ide` it runs the same checks against a built executable.
+The tests use a stand-in for the CLI (`test/fixtures/fake-claude.js`) and temporary git repositories, so they need `git` but not Claude Code or an account. `test/package.test.js` starts the bundled app as its own process and checks the page, a chat turn, the terminal and the data folder; with `IDE_EXE=dist/ai-ide` it runs the same checks against a built executable.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the tests on Linux (Node 20 and 22) and Windows (Node 22) for every push and pull request, then builds the Linux and Windows executables, runs `test/package.test.js` against each, and uploads them as artifacts. On a `v*` tag it publishes them as a release.
+
+## Contributing
+
+Bug reports, fixes and ideas are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md) first, and report security problems privately as [SECURITY.md](SECURITY.md) explains. [AGENTS.md](AGENTS.md) is the guide for AI coding agents, and a quick orientation for people too. Everyone who has helped is listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
+
+## Licence
+
+Copyright © 2026 Nexxus Drako Multimedia.
+
+AI IDE is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for details.
+
+Orbitron and Exo 2, the brand fonts, are bundled under the SIL Open Font License 1.1; their licences are in [public/fonts/](public/fonts/). AI IDE is an independent project, not made or endorsed by Anthropic.
+
+---
+
+Made on stolen Jagera and Turrbal land. Sovereignty never ceded. Always was, always will be Aboriginal land.
