@@ -128,7 +128,7 @@ To use the IDE from a phone or another computer:
 2. Restart with `HOST=0.0.0.0 npm start`, or your VPN address instead of `0.0.0.0`. The server refuses to listen on a network address without a password.
 3. Open `http://<this computer's address>:4317` on the other device and log in. On a phone you can add it to the home screen.
 
-With a password set, every page and API call needs a login cookie (HttpOnly, SameSite=Strict, 30 days), so the server answers any host name. Wrong passwords are limited to 10 per address per 15 minutes. Changing the password logs out every other browser. Traffic is plain HTTP, so use this over a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy, never the open internet.
+With a password set, every page and API call needs a login cookie (HttpOnly, SameSite=Strict, 30 days), so the server answers any host name. Password checks run one at a time per address, and each wrong guess makes the next answer slower (up to 5 seconds), so guessing is slow but nobody can lock you out. Changing the password logs out every other browser. Traffic is plain HTTP, so use this over a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy, never the open internet.
 
 ## Tests
 
