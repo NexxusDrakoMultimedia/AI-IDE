@@ -12,6 +12,8 @@ const insights = require('./lib/insights');
 const suggest = require('./lib/suggest');
 const uploads = require('./lib/uploads');
 const worktree = require('./lib/worktree');
+const importer = require('./lib/import');
+const auth = require('./lib/auth');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
 const { execFile } = require('child_process');
@@ -125,7 +127,8 @@ if (!['0.0.0.0', '[::]', ''].includes(hostName(HOST))) ALLOWED_HOSTS.add(hostNam
 for (const h of String(process.env.IDE_ALLOWED_HOSTS || '').split(',')) if (h.trim()) ALLOWED_HOSTS.add(hostName(h));
 function guard(req) {
   const host = hostName(req.headers.host);
-  if (!ALLOWED_HOSTS.has(host)) return `This server only answers ${[...ALLOWED_HOSTS].join(', ')}. Add other names to IDE_ALLOWED_HOSTS.`;
+  // With a password on, the login cookie proves who is asking, so any address may be used.
+  if (!auth.enabled() && !ALLOWED_HOSTS.has(host)) return `This server only answers ${[...ALLOWED_HOSTS].join(', ')}. Add other names to IDE_ALLOWED_HOSTS, or set a password.`;
   if (req.method === 'GET' || req.method === 'HEAD') return null;
   if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return 'Requests must be JSON';
   const origin = req.headers.origin;
@@ -186,8 +189,16 @@ async function account() {
   };
 }
 
+function isLoopback(h) {
+  const n = hostName(h);
+  return n === 'localhost' || n === '[::1]' || /^127\./.test(n);
+}
+function isHttps(req) {
+  return req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
+}
+
 function settingsPayload() {
-  return { ...config.describe(), file: config.FILE, machine: config.get('machineName') || os.hostname().split('.')[0], client: config.clientValues() };
+  return { ...config.describe(), auth: { enabled: auth.enabled(), host: HOST, loopback: isLoopback(HOST) }, file: config.FILE, machine: config.get('machineName') || os.hostname().split('.')[0], client: config.clientValues() };
 }
 
 async function api(req, res, url) {
@@ -196,15 +207,43 @@ async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
   const method = req.method;
 
+  if (parts[0] === 'auth' && method === 'GET') return json(res, 200, { enabled: auth.enabled(), loggedIn: auth.enabled() && auth.isLoggedIn(req) });
+  if (parts[0] === 'login' && method === 'POST') {
+    const ip = req.socket.remoteAddress || '?';
+    if (auth.throttled(ip)) return json(res, 429, { error: 'Too many wrong passwords. Wait 15 minutes and try again.' });
+    const body = await readBody(req);
+    if (!auth.enabled()) return json(res, 400, { error: 'No password is set, so there is nothing to log in to' });
+    if (!auth.verify(body.password)) {
+      auth.failed(ip);
+      await new Promise((r) => setTimeout(r, 400));
+      return json(res, 401, { error: 'Wrong password' });
+    }
+    auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
+    return json(res, 200, { ok: true });
+  }
+  if (parts[0] === 'logout' && method === 'POST') {
+    auth.logout(req);
+    auth.clearCookie(res);
+    return json(res, 200, { ok: true });
+  }
+
   if (parts[0] === 'settings') {
     if (method === 'GET' && !parts[1]) return json(res, 200, settingsPayload());
     if (method === 'GET' && parts[1] === 'account') return json(res, 200, await account());
     if (method === 'POST' && !parts[1]) {
       const body = await readBody(req);
+      const passwordChange = Object.prototype.hasOwnProperty.call(body, 'passwordHash');
+      if (passwordChange && body.passwordHash === null && !process.env.IDE_PASSWORD && !isLoopback(HOST))
+        return json(res, 400, { error: `The server listens on ${HOST}, so it needs a password. Restart it on 127.0.0.1 before removing the password.` });
       try {
         config.update(body);
       } catch (e) {
         return json(res, 400, { error: e.message });
+      }
+      if (passwordChange) {
+        // Everyone logs in again with the new password; this browser stays logged in.
+        auth.logoutAll();
+        if (auth.enabled()) auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
       }
       const payload = settingsPayload();
       broadcast('settings', { machine: payload.machine, demo: config.get('demo'), client: payload.client });
@@ -224,7 +263,7 @@ async function api(req, res, url) {
   }
   if (method === 'GET' && parts[0] === 'export') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
-    return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
+    return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
   }
   if (method === 'POST' && parts[0] === 'demo-sessions' && parts[1] === 'remove') {
     const demo = store.sessions().filter((s) => s.demo);
@@ -244,12 +283,32 @@ async function api(req, res, url) {
       build: BUILD,
       demo: config.get('demo'),
       settings: config.clientValues(),
+      authEnabled: auth.enabled(),
       sessions: st.sessions.map((s) => ({ ...s, running: runner.isRunning(s.id) })),
       openTabs: st.openTabs || [],
       activeTab: st.activeTab || null,
     });
   }
   if (method === 'GET' && parts[0] === 'repos') return json(res, 200, await repos());
+  if (parts[0] === 'import' && !parts[1]) {
+    if (method === 'GET') return json(res, 200, { dir: importer.projectsDir(), sessions: importer.list() });
+    if (method === 'POST') {
+      const body = await readBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids.slice(0, 100) : [];
+      const done = [];
+      const errors = [];
+      for (const id of ids) {
+        try {
+          const r = importer.importOne(String(id));
+          if (!r.existed) broadcast('session', r.session);
+          done.push({ id: r.session.id, number: r.session.number, existed: r.existed });
+        } catch (e) {
+          errors.push({ id, error: e.message });
+        }
+      }
+      return json(res, 200, { imported: done, errors });
+    }
+  }
   if (parts[0] === 'git' && parts[1]) {
     const q = method === 'GET' ? { path: url.searchParams.get('path') } : await readBody(req);
     const top = await knownRepo(q.path);
@@ -421,17 +480,37 @@ function serveStatic(req, res, url) {
   });
 }
 
+// Pages a logged-out browser may load: the login page and what it needs.
+const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/api/login', '/api/auth']);
+
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    return json(res, 400, { error: 'Bad URL' });
+  }
+  if (auth.enabled() && !OPEN_PATHS.has(url.pathname) && !auth.isLoggedIn(req)) {
+    if (url.pathname.startsWith('/api/')) return json(res, 401, { error: 'Log in first', login: '/login.html' });
+    res.writeHead(302, { Location: `/login.html?next=${encodeURIComponent(url.pathname + url.search)}`, 'Cache-Control': 'no-store' });
+    return res.end();
+  }
   if (url.pathname.startsWith('/api/')) {
     api(req, res, url).catch((e) => json(res, e.status || (e instanceof SyntaxError ? 400 : 500), { error: e instanceof SyntaxError ? 'Request body is not valid JSON' : e.message }));
   } else serveStatic(req, res, url);
 });
 
 if (require.main === module) {
+  if (!isLoopback(HOST) && !auth.enabled() && !process.env.IDE_ALLOW_NO_PASSWORD) {
+    console.error(`Refusing to listen on ${HOST} without a password: anyone who can reach it could run commands on this machine.
+Set one first: start on 127.0.0.1 and use Settings → Remote access, or set IDE_PASSWORD.
+If something in front of this server already handles login, set IDE_ALLOW_NO_PASSWORD=1.`);
+    process.exit(1);
+  }
   store.load();
   server.listen(PORT, HOST, () => {
-    console.log(`Claude Code IDE on http://${HOST}:${PORT}${config.get('demo') ? '  (demo mode)' : ''}`);
+    console.log(`Claude Code IDE on http://${HOST}:${PORT}${config.get('demo') ? '  (demo mode)' : ''}${auth.enabled() ? '  (password required)' : ''}`);
+    if (!isLoopback(HOST)) console.log('Traffic is plain HTTP. Reach it over a VPN (for example Tailscale), an SSH tunnel or an HTTPS proxy, not the open internet.');
   });
   const shutdown = () => {
     runner.stopAll();
@@ -444,4 +523,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { server, hostName };
+module.exports = { server, hostName, isLoopback };

@@ -94,6 +94,7 @@
         suggest: '<p class="set-intro">Cards Claude offers inside a chat. Each kind can be turned off.</p>',
         workspace: '<p class="set-intro">How chats are listed and started.</p>',
         server: '<p class="set-intro">These are read when the server starts. Change them with environment variables and restart.</p>',
+        remote: remoteIntro(),
       }[group] || ''
     );
   }
@@ -112,6 +113,11 @@
     const id = `f-${d.key}`;
     if (d.launch) return `<code class="set-ro">${esc(d.value)}</code>`;
     switch (d.type) {
+      case 'secret':
+        return `<span class="set-text set-secret"><input type="password" id="${id}" data-secret="${d.key}" autocomplete="new-password" placeholder="${d.isSet ? 'New password' : 'At least 8 characters'}">
+          <button class="set-btn" data-set-secret="${d.key}">${d.isSet ? 'Change' : 'Set password'}</button></span>
+          <div class="set-secret-state">${d.isSet ? `🔒 A password is set${d.source === 'env' ? ' (from IDE_PASSWORD)' : ''}.` : '🔓 No password. Only this computer can open the IDE.'}
+          ${d.source === 'saved' ? `<button class="set-btn danger" data-clear-secret="${d.key}">Remove</button>` : ''}</div>`;
       case 'bool':
         return `<label class="switch"><input type="checkbox" id="${id}" data-key="${d.key}" ${d.value ? 'checked' : ''}><span></span></label>`;
       case 'enum':
@@ -131,6 +137,16 @@
         return `<span class="set-text"><input type="text" id="${id}" data-key="${d.key}" value="${esc(d.value)}" placeholder="${esc(d.placeholder || '')}" ${d.suggestions ? `list="dl-${d.key}"` : ''} spellcheck="false">${test}</span>${list}`;
       }
     }
+  }
+
+  function remoteIntro() {
+    const a = (S.data && S.data.auth) || {};
+    const port = location.port || '80';
+    const steps = a.loopback
+      ? `<ol><li>Set a password below.</li><li>Restart the server with <code>HOST=0.0.0.0</code> (all networks) or your VPN address, for example <code>HOST=0.0.0.0 npm start</code>.</li><li>On the other device, open <code>http://&lt;this computer’s address&gt;:${esc(port)}</code> and log in. On a phone you can add it to the home screen.</li></ol>`
+      : `<p>The server listens on <code>${esc(a.host)}</code>, so other devices can reach it at port ${esc(port)}.</p>`;
+    return `<p class="set-intro">Open the IDE from your phone or another computer. Traffic is plain HTTP, so use it over a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy, never the open internet.</p>
+      <div class="set-card">${steps}${a.enabled ? '<p><button class="set-btn" data-logout>Log out of this browser</button></p>' : ''}</div>`;
   }
 
   /* ---------- account ---------- */
@@ -192,7 +208,7 @@
     updateRowStatus(key);
     try {
       S.data = { ...S.data, ...(await api('settings', { body: { [key]: value } })) };
-      S.status[key] = { kind: 'saved', text: value === null ? `Reset to ${d.envSet ? 'the environment value' : 'the default'}` : 'Saved' };
+      S.status[key] = { kind: 'saved', text: d.type === 'secret' ? (value === null ? 'Password removed' : 'Password saved. Other browsers must log in again.') : value === null ? `Reset to ${d.envSet ? 'the environment value' : 'the default'}` : 'Saved' };
       setTimeout(() => {
         if (S.status[key] && S.status[key].kind === 'saved') {
           delete S.status[key];
@@ -262,14 +278,38 @@
       return updateRowStatus(d.key);
     }
     if (String(v) === String(d.value)) return;
+    if (d.key === 'notify' && v === true && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().then(() => window.updateNotifyChip && updateNotifyChip());
+    }
     save(d.key, v);
   });
   $('setMain').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.dataset.secret) return $('setMain').querySelector(`[data-set-secret="${e.target.dataset.secret}"]`).click();
     if (e.key === 'Enter' && e.target.matches('input[type=text],input[type=number]')) e.target.blur();
   });
   $('setMain').addEventListener('click', async (e) => {
     const t = e.target;
     if (t.dataset.reset) return save(t.dataset.reset, null);
+    if (t.dataset.setSecret) {
+      const key = t.dataset.setSecret;
+      const input = $(`f-${key}`);
+      if (input.value.length < 8) {
+        S.status[key] = { kind: 'error', text: 'Use at least 8 characters.' };
+        return updateRowStatus(key);
+      }
+      const v = input.value;
+      input.value = '';
+      return save(key, v);
+    }
+    if (t.dataset.clearSecret) {
+      if (!confirm('Remove the password? Only this computer will be able to open the IDE.')) return;
+      return save(t.dataset.clearSecret, null);
+    }
+    if (t.matches('[data-logout]')) {
+      await api('logout', { body: {} }).catch(() => {});
+      location.href = '/login.html';
+      return;
+    }
     if (t.matches('[data-refresh-account]')) return loadAccount();
     if (t.matches('[data-open-session]')) {
       e.preventDefault();

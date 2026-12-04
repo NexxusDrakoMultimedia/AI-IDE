@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#121316">
+  <title>Log in · Claude Code IDE</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="login-page">
+  <form class="login" id="login">
+    <div class="empty-mark">✳</div>
+    <h1>Claude Code IDE</h1>
+    <p class="muted">This IDE can run commands on its computer, so it needs a password.</p>
+    <label>Password <input type="password" id="password" autocomplete="current-password" required autofocus></label>
+    <p class="form-error" id="error" role="alert"></p>
+    <button class="btn-primary" id="go">Log in</button>
+  </form>
+  <script src="login.js"></script>
+</body>
+</html>

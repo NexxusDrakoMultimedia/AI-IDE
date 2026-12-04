@@ -56,6 +56,10 @@ async function api(path, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.login) {
+    location.href = `${data.login}?next=${encodeURIComponent(location.pathname)}`;
+    throw new Error('Log in first');
+  }
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -95,6 +99,7 @@ function subline(s) {
 /* ---------- render: sessions list ---------- */
 function renderList() {
   const now = Date.now();
+  updateBadge();
   const all = [...ui.sessions.values()].filter(matches);
   const children = new Map();
   for (const s of all) if (s.parentId) (children.get(s.parentId) || children.set(s.parentId, []).get(s.parentId)).push(s);
@@ -534,6 +539,200 @@ function openCommit(repoPath, name) {
   $('commitMsg').focus();
 }
 
+/* ---------- import from the CLI ---------- */
+const imp = { list: [], picked: new Set() };
+async function openImport() {
+  imp.picked.clear();
+  $('importSearch').value = '';
+  $('importError').textContent = '';
+  $('importList').innerHTML = '<p class="muted">Reading your Claude Code history…</p>';
+  $('importDialog').showModal();
+  try {
+    const r = await api('import');
+    imp.list = r.sessions;
+    $('importDir').textContent = `From ${r.dir}. Imported chats resume the same conversation.`;
+  } catch (e) {
+    imp.list = [];
+    $('importError').textContent = e.message;
+  }
+  renderImport();
+}
+function renderImport() {
+  const q = $('importSearch').value.trim().toLowerCase();
+  const rows = imp.list.filter((x) => !q || x.title.toLowerCase().includes(q) || (x.cwd || '').toLowerCase().includes(q));
+  $('importList').innerHTML = rows.length
+    ? rows.map((x) => `<label class="imp-row ${x.imported ? 'done' : ''}"><input type="checkbox" data-imp="${esc(x.id)}" ${x.imported ? 'disabled' : imp.picked.has(x.id) ? 'checked' : ''}>
+        <div><div class="imp-title">${esc(x.title)}</div><div class="imp-sub">${esc(x.cwd || 'unknown folder')}${x.branch ? ` · ⎇ ${esc(x.branch)}` : ''} · ${new Date(x.updatedAt).toLocaleString()}${x.imported ? ' · already here' : ''}</div></div></label>`).join('')
+    : `<p class="muted">${imp.list.length ? 'Nothing matches.' : 'No Claude Code chats found.'}</p>`;
+  $('importCount').textContent = imp.picked.size ? `${imp.picked.size} selected` : '';
+  $('importGo').disabled = !imp.picked.size;
+}
+async function runImport() {
+  $('importGo').disabled = true;
+  try {
+    const r = await api('import', { body: { ids: [...imp.picked] } });
+    if (r.errors.length) $('importError').textContent = r.errors.map((e) => e.error).join('; ');
+    else $('importDialog').close();
+    if (r.imported.length) {
+      toast(`Imported ${r.imported.length} chat${r.imported.length === 1 ? '' : 's'}`);
+      await new Promise((ok) => setTimeout(ok, 150));
+      open(r.imported[0].id);
+    }
+  } catch (e) {
+    $('importError').textContent = e.message;
+  }
+  $('importGo').disabled = !imp.picked.size;
+}
+
+/* ---------- desktop notifications ---------- */
+const canNotify = () => 'Notification' in window;
+function updateNotifyChip() {
+  $('notifyChip').hidden = !(canNotify() && ui.settings.notify && Notification.permission === 'default');
+}
+async function enableNotifications() {
+  if (!canNotify()) return toast('This browser does not support notifications');
+  const p = await Notification.requestPermission();
+  updateNotifyChip();
+  if (p === 'denied') toast('Notifications are blocked for this page. Allow them in your browser’s site settings.');
+  else if (p === 'granted') new Notification('Claude Code IDE', { body: 'Notifications are on.', tag: 'ide-test' });
+}
+// Compare the old and new copy of a session and tell you what changed, if you are elsewhere.
+function notifyChange(prev, s) {
+  if (!prev || !ui.settings.notify || !canNotify() || Notification.permission !== 'granted') return;
+  const looking = !document.hidden && document.hasFocus() && s.id === ui.active && $('settings').hidden;
+  if (looking) return;
+  let title = null;
+  let body = '';
+  if ((s.needsApproval || 0) > (prev.needsApproval || 0)) {
+    const ap = [...s.transcript].reverse().find((t) => t.kind === 'approval' && t.state === 'pending');
+    title = `${num(s)} needs your approval`;
+    body = ap ? ap.summary : s.title;
+  } else if (prev.status === 'working' && s.status === 'waiting') {
+    title = `${num(s)} is waiting on you`;
+    body = lastReply(s) || s.title;
+  } else if (prev.status === 'working' && s.status === 'ready') {
+    const warn = s.transcript[s.transcript.length - 1];
+    title = warn && warn.kind === 'warning' ? `${num(s)} stopped with an error` : `${num(s)} finished`;
+    body = lastReply(s) || s.title;
+  }
+  if (!title) return;
+  const n = new Notification(`${title} · ${s.title}`, { body: body.slice(0, 180), tag: `ide-${s.id}` });
+  n.onclick = () => {
+    window.focus();
+    open(s.id);
+    n.close();
+  };
+}
+function lastReply(s) {
+  const a = [...s.transcript].reverse().find((t) => t.kind === 'assistant');
+  return a ? a.text.replace(/\s+/g, ' ') : '';
+}
+
+async function logout() {
+  await api('logout', { body: {} }).catch(() => {});
+  location.href = '/login.html';
+}
+
+/* ---------- command palette ---------- */
+const pal = { items: [], sel: 0 };
+function activeRepoPath() {
+  const s = ui.sessions.get(ui.active);
+  if (!s) return null;
+  const r = ui.repos.find((x) => x.path && (s.cwd === x.path || s.cwd.startsWith(x.path + '/')));
+  return r ? r.path : null;
+}
+function paletteCommands() {
+  const s = ui.sessions.get(ui.active);
+  const repo = activeRepoPath();
+  const cmds = [
+    { label: 'New chat', hint: '⌘N', run: () => $('newSession').click() },
+    { label: 'Import chats from Claude Code', run: openImport },
+    { label: 'Settings', hint: '⌘,', run: () => $('openSettings').click() },
+    { label: document.querySelector('.ide').classList.contains('miner-hidden') ? 'Show the Prompt Miner' : 'Hide the Prompt Miner', run: toggleMiner },
+    { label: 'Search every chat', hint: '⌘F', run: () => $('search').focus() },
+  ];
+  if (canNotify() && Notification.permission === 'default') cmds.push({ label: 'Turn on desktop notifications', run: enableNotifications });
+  if (ui.authEnabled) cmds.push({ label: 'Log out', run: logout });
+  if (s) {
+    cmds.push(
+      { label: 'Write a fresh Prompt Miner summary', run: mine },
+      { label: 'Compact this chat', run: () => $('compact').click() },
+      { label: s.pinned ? 'Unpin this chat' : 'Pin this chat', run: () => api(`sessions/${s.id}/patch`, { body: { pinned: !s.pinned } }) },
+      { label: s.status === 'closed' ? 'Reopen this chat' : 'Close this chat', run: () => api(`sessions/${s.id}/patch`, { body: { status: s.status === 'closed' ? 'ready' : 'closed' } }) },
+      { label: 'Rename this chat…', run: () => { const t = prompt('Session title', s.title); if (t) api(`sessions/${s.id}/patch`, { body: { title: t } }); } },
+    );
+    if (s.status === 'working') cmds.push({ label: 'Stop the running turn', hint: 'esc', run: () => api(`sessions/${s.id}/stop`, { body: {} }) });
+    if (s.worktree && !s.worktree.removed) cmds.push({ label: `Merge worktree into ${s.worktree.baseBranch || 'its base'}`, run: () => worktreeAction('merge') }, { label: 'Remove this chat’s worktree…', run: () => worktreeAction('remove') });
+  }
+  if (repo) {
+    const r = ui.repos.find((x) => x.path === repo);
+    cmds.push(
+      { label: `Show uncommitted changes · ${r.name}`, run: () => gitAction('diff', repo) },
+      { label: `Commit… · ${r.name}`, run: () => gitAction('commit', repo) },
+      { label: `Push · ${r.name}`, run: () => gitAction('push', repo) },
+      { label: `Open a pull request · ${r.name}`, run: () => gitAction('pr', repo) },
+    );
+  }
+  return cmds.map((c) => ({ ...c, kind: 'cmd' }));
+}
+function openPalette() {
+  if (!$('settings').hidden || document.querySelector('dialog[open]')) return;
+  $('palette').hidden = false;
+  $('palInput').value = '';
+  renderPalette();
+  $('palInput').focus();
+}
+function closePalette() {
+  $('palette').hidden = true;
+}
+function renderPalette() {
+  const q = $('palInput').value.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  const hit = (text) => words.every((w) => text.toLowerCase().includes(w));
+  const chats = [...ui.sessions.values()]
+    .filter((s) => s.status !== 'closed' || q)
+    .sort((a, b) => (b.id === ui.active) - (a.id === ui.active) || b.lastActivity - a.lastActivity)
+    .map((s) => ({ kind: 'chat', label: `${num(s)}: ${s.title}`, hint: s.repo + (s.needsApproval ? ' · needs approval' : s.status === 'waiting' ? ' · waiting' : s.status === 'working' ? ' · working' : ''), run: () => open(s.id) }));
+  const cmds = paletteCommands();
+  const list = q ? [...cmds.filter((c) => hit(c.label)), ...chats.filter((c) => hit(c.label + ' ' + c.hint))] : [...chats.slice(0, 6), ...cmds];
+  pal.items = list.slice(0, 50);
+  pal.sel = Math.min(pal.sel, Math.max(0, pal.items.length - 1));
+  if (!q) pal.sel = 0;
+  $('palList').innerHTML = pal.items.length
+    ? pal.items.map((it, i) => `<div class="pal-item ${i === pal.sel ? 'sel' : ''}" data-pal="${i}" role="option"><span class="pal-kind">${it.kind === 'chat' ? '💬' : '›'}</span><span class="pal-label">${esc(it.label)}</span>${it.hint ? `<span class="pal-hint">${esc(it.hint)}</span>` : ''}</div>`).join('')
+    : '<div class="pal-empty">Nothing matches.</div>';
+  $('palList').querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+}
+function runPalette(i) {
+  const it = pal.items[i];
+  if (!it) return;
+  closePalette();
+  Promise.resolve()
+    .then(() => it.run())
+    .catch((e) => toast(e.message));
+}
+/* ---------- phone layout: one section at a time ---------- */
+const phone = matchMedia('(max-width: 820px)');
+function setPane(p) {
+  document.body.dataset.mpane = p;
+  document.querySelectorAll('#mnav [data-mpane]').forEach((b) => b.classList.toggle('on', b.dataset.mpane === p));
+  if (p === 'chat' && phone.matches) {
+    const box = $('transcript');
+    box.scrollTop = box.scrollHeight;
+  }
+}
+function updateBadge() {
+  const n = [...ui.sessions.values()].filter((s) => s.needsApproval || (s.status === 'waiting' && Date.now() - s.lastActivity < 24 * 3600e3)).length;
+  $('mnavBadge').hidden = !n;
+  $('mnavBadge').textContent = n;
+}
+
+function toggleMiner() {
+  const hidden = document.querySelector('.ide').classList.toggle('miner-hidden');
+  localStorage.setItem('minerHidden', hidden ? '1' : '');
+  $('minerShow').hidden = !hidden;
+}
+
 /* ---------- files pane ---------- */
 async function renderFiles(dir) {
   try {
@@ -562,6 +761,7 @@ function saveTabs() {
 }
 function open(id) {
   if (!ui.sessions.has(id)) return;
+  if (phone.matches) setPane('chat');
   if (!ui.openTabs.includes(id)) ui.openTabs.push(id);
   ui.active = id;
   ui.stick = true;
@@ -569,7 +769,7 @@ function open(id) {
   render();
   if (ui.pane === 'files') renderFiles();
   refreshWorktree(ui.sessions.get(id));
-  $('input').focus();
+  if (!phone.matches) $('input').focus(); // on a phone this would pop up the keyboard
 }
 function closeTab(id) {
   const i = ui.openTabs.indexOf(id);
@@ -795,7 +995,41 @@ function bind() {
     if (e.target.classList.contains('mi-quote')) e.target.classList.toggle('open');
     if (e.target.dataset.mine !== undefined) mine();
   });
-  $('minerCollapse').onclick = () => document.querySelector('.ide').classList.add('miner-hidden');
+  $('minerCollapse').onclick = toggleMiner;
+  $('minerShow').onclick = toggleMiner;
+  if (localStorage.getItem('minerHidden')) toggleMiner();
+  $('notifyChip').onclick = enableNotifications;
+  $('mnav').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mpane]');
+    if (b) setPane(b.dataset.mpane);
+  });
+  setPane(ui.active ? 'chat' : 'sessions');
+  $('paletteOpen').onclick = openPalette;
+  $('palInput').addEventListener('input', () => {
+    pal.sel = 0;
+    renderPalette();
+  });
+  $('palInput').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      pal.sel = (pal.sel + (e.key === 'ArrowDown' ? 1 : -1) + pal.items.length) % Math.max(1, pal.items.length);
+      renderPalette();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      runPalette(pal.sel);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closePalette();
+    }
+  });
+  $('palList').addEventListener('click', (e) => {
+    const it = e.target.closest('[data-pal]');
+    if (it) runPalette(Number(it.dataset.pal));
+  });
+  $('palette').addEventListener('mousedown', (e) => {
+    if (e.target === $('palette')) closePalette();
+  });
   $('minerRefresh').onclick = mine;
   $('rail').addEventListener('click', async (e) => {
     const g = e.target.closest('[data-git]');
@@ -834,6 +1068,15 @@ function bind() {
     }
   });
 
+  $('importOpen').onclick = openImport;
+  $('importSearch').addEventListener('input', renderImport);
+  $('importList').addEventListener('change', (e) => {
+    const id = e.target.dataset.imp;
+    if (!id) return;
+    e.target.checked ? imp.picked.add(id) : imp.picked.delete(id);
+    renderImport();
+  });
+  $('importGo').onclick = runImport;
   document.querySelectorAll('[data-close-dialog]').forEach((b) => (b.onclick = () => b.closest('dialog').close()));
   $('commitSuggest').onclick = async () => {
     const b = $('commitSuggest');
@@ -895,6 +1138,11 @@ function bind() {
 
   document.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      return $('palette').hidden ? openPalette() : closePalette();
+    }
+    if (!$('palette').hidden) return; // the palette has its own keys
     if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       $('search').focus();
@@ -925,6 +1173,7 @@ function connect() {
     const s = JSON.parse(e.data);
     const prev = ui.sessions.get(s.id);
     ui.sessions.set(s.id, s);
+    notifyChange(prev, s);
     if (prev && prev.status === 'working' && s.status !== 'working') {
       flushQueue(s);
       refreshRepos();
@@ -944,6 +1193,7 @@ function connect() {
     $('machineName').textContent = d.machine;
     $('demoBadge').hidden = !d.demo;
     ui.settings = d.client;
+    updateNotifyChip();
     renderList();
     if (window.settingsChanged) window.settingsChanged();
   });
@@ -973,6 +1223,8 @@ async function init() {
   $('machineName').textContent = st.machine;
   $('demoBadge').hidden = !st.demo;
   if (st.settings) ui.settings = st.settings;
+  updateNotifyChip();
+  ui.authEnabled = !!st.authEnabled;
   st.sessions.forEach((s) => ui.sessions.set(s.id, s));
   const saved = JSON.parse(localStorage.getItem('tabs') || 'null');
   ui.openTabs = (saved ? saved.openTabs : st.openTabs).filter((id) => ui.sessions.has(id));

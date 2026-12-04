@@ -2,8 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121316">
   <title>Claude Code IDE</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,7 +18,10 @@
   <div class="machinebar">
     <span class="machine"><span class="dot-green"></span><b id="machineName">Machine</b></span>
     <span class="demo-badge" id="demoBadge" hidden>Demo mode</span>
+    <button class="chip" id="notifyChip" hidden title="Get a notification when a chat finishes or needs you">🔔 Turn on notifications</button>
+    <button class="chip" id="minerShow" hidden title="Show the Prompt Miner">⛏ Prompt Miner</button>
     <span class="spacer"></span>
+    <button class="chip palette-hint" id="paletteOpen" title="Command palette">⌘K</button>
     <span class="clock" id="clock"></span>
     <button class="icon-btn gear" id="openSettings" title="Settings (⌘,)">⚙</button>
   </div>
@@ -40,6 +46,7 @@
         <button class="stab active" data-pane="sessions">💬 Sessions</button>
         <span class="spark">✳</span>
         <span class="spacer"></span>
+        <button class="icon-btn" id="importOpen" title="Import chats from Claude Code">⤓</button>
         <button class="icon-btn" id="newSession" title="New session (⌘N)">＋</button>
       </div>
       <label class="search">
@@ -87,6 +94,13 @@
     <aside class="rail" id="rail"></aside>
   </main>
 
+  <nav class="mnav" id="mnav" aria-label="Sections">
+    <button data-mpane="sessions">💬<span>Chats</span><i id="mnavBadge" hidden></i></button>
+    <button data-mpane="chat">✳<span>Chat</span></button>
+    <button data-mpane="miner">⛏<span>Insights</span></button>
+    <button data-mpane="rail">⎇<span>Repos</span></button>
+  </nav>
+
   <dialog id="newDialog">
     <form method="dialog" id="newForm">
       <h3>New session</h3>
@@ -102,6 +116,15 @@
         <button value="ok" class="btn-primary">Start</button>
       </menu>
     </form>
+  </dialog>
+
+  <dialog id="importDialog" class="wide">
+    <div class="dlg-head"><h3>Import chats from Claude Code</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="importDir"></p>
+    <label class="search"><span>⌕</span><input id="importSearch" placeholder="Filter by message or folder" autocomplete="off"></label>
+    <div class="import-list" id="importList"></div>
+    <p class="form-error" id="importError"></p>
+    <menu><span class="muted" id="importCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="importGo" disabled>Import</button></menu>
   </dialog>
 
   <dialog id="diffDialog" class="wide">
@@ -133,6 +156,14 @@
     </nav>
     <div class="set-main" id="setMain"></div>
   </section>
+
+  <div class="palette" id="palette" hidden>
+    <div class="pal-box" role="dialog" aria-label="Command palette">
+      <input id="palInput" placeholder="Jump to a chat or run a command" autocomplete="off" spellcheck="false">
+      <div class="pal-list" id="palList" role="listbox"></div>
+      <div class="pal-foot">↑↓ to move · ⏎ to run · esc to close</div>
+    </div>
+  </div>
 
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
