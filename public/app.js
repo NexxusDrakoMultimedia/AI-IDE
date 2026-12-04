@@ -3,8 +3,6 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const STALE_AFTER = 6 * 3600e3;
-const RECENT_CLOSED = 24 * 3600e3;
 
 const ui = {
   sessions: new Map(),
@@ -18,6 +16,7 @@ const ui = {
   build: '',
   stick: true,
   pendingSg: new Set(),
+  settings: { staleHours: 6, closedHours: 24, demo: false },
 };
 
 /* ---------- formatting ---------- */
@@ -60,11 +59,11 @@ async function api(path, opts = {}) {
 
 /* ---------- grouping ---------- */
 function groupOf(s, now = Date.now()) {
-  if (s.status === 'closed') return now - (s.closedAt || s.lastActivity) < RECENT_CLOSED ? 'closed' : null;
+  if (s.status === 'closed') return now - (s.closedAt || s.lastActivity) < ui.settings.closedHours * 3600e3 ? 'closed' : null;
   if (s.pinned) return 'pinned';
   if (s.status === 'working') return 'active';
   if (s.status === 'waiting' && now - s.lastActivity < 24 * 3600e3) return 'waiting';
-  if (now - s.lastActivity > STALE_AFTER) return 'stale';
+  if (now - s.lastActivity > ui.settings.staleHours * 3600e3) return 'stale';
   return 'chats';
 }
 const GROUPS = [
@@ -643,6 +642,13 @@ function connect() {
       renderMiner();
     }
   });
+  es.addEventListener('settings', (e) => {
+    const d = JSON.parse(e.data);
+    $('machineName').textContent = d.machine;
+    $('demoBadge').hidden = !d.demo;
+    ui.settings = d.client;
+    renderList();
+  });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();
@@ -668,6 +674,7 @@ async function init() {
   ui.build = st.build;
   $('machineName').textContent = st.machine;
   $('demoBadge').hidden = !st.demo;
+  if (st.settings) ui.settings = st.settings;
   st.sessions.forEach((s) => ui.sessions.set(s.id, s));
   const saved = JSON.parse(localStorage.getItem('tabs') || 'null');
   ui.openTabs = (saved ? saved.openTabs : st.openTabs).filter((id) => ui.sessions.has(id));

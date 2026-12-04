@@ -11,9 +11,11 @@ const runner = require('./lib/runner');
 const insights = require('./lib/insights');
 const suggest = require('./lib/suggest');
 const { repoInfo } = require('./lib/git');
+const { execFile } = require('child_process');
 
-const PORT = Number(process.env.PORT || 4317);
-const HOST = process.env.HOST || '127.0.0.1';
+const config = require('./lib/config');
+const PORT = config.get('port');
+const HOST = config.get('host');
 const PUBLIC = path.join(__dirname, 'public');
 const BUILD = require('./package.json').version;
 const MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
@@ -74,16 +76,134 @@ function listFiles(dir) {
     .sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name));
 }
 
+// The API can run commands, so it only answers this machine's own pages:
+// - the Host header must be local (blocks DNS rebinding),
+// - a request that changes something must be JSON (a cross-site page cannot send that
+//   without a CORS preflight, which this server never approves) and, if the browser
+//   sends an Origin, it must be this server.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+function hostName(h) {
+  return String(h || '').replace(/:\d+$/, '').toLowerCase();
+}
+function guard(req) {
+  const host = hostName(req.headers.host);
+  if (!LOCAL_HOSTS.has(host) && host !== hostName(HOST)) return 'This server only answers local requests';
+  if (req.method === 'GET' || req.method === 'HEAD') return null;
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return 'Requests must be JSON';
+  const origin = req.headers.origin;
+  if (origin) {
+    let o;
+    try {
+      o = new URL(origin);
+    } catch {
+      return 'Bad origin';
+    }
+    if (o.host.toLowerCase() !== String(req.headers.host).toLowerCase()) return 'Cross-site requests are not allowed';
+  }
+  return null;
+}
+
+function run(bin, args, timeout = 10000) {
+  return new Promise((resolve) =>
+    execFile(bin, args, { timeout, env: process.env }, (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout || '').trim(), err: err ? (err.code === 'ENOENT' ? `${bin} was not found` : String(stderr || err.message).trim().slice(0, 300)) : null })
+    )
+  );
+}
+
+// Which account the CLI uses, whether an API key overrides it, and estimated spend.
+async function account() {
+  const bin = config.get('claudeBin');
+  const [ver, auth] = await Promise.all([run(bin, ['--version']), run(bin, ['auth', 'status'])]);
+  let status = null;
+  try {
+    status = JSON.parse(auth.out);
+  } catch {}
+  const apiKeySet = !!process.env.ANTHROPIC_API_KEY;
+  const authTokenSet = !!process.env.ANTHROPIC_AUTH_TOKEN;
+  const method = status && status.authMethod ? String(status.authMethod) : null;
+  let billing;
+  if (apiKeySet || authTokenSet) billing = { kind: 'api', text: `An ${apiKeySet ? 'ANTHROPIC_API_KEY' : 'ANTHROPIC_AUTH_TOKEN'} is set in the server's environment, so chats bill API credits. Unset it and restart to use a subscription sign-in.` };
+  else if (method && /api.?key/i.test(method)) billing = { kind: 'api', text: 'Claude Code is signed in with an API key, so chats bill API credits.' };
+  else if (status && status.loggedIn) billing = { kind: 'signin', text: 'Claude Code is signed in to an Anthropic account. A claude.ai Pro or Max sign-in uses your subscription limits; a Console sign-in bills API credits. Run /status in Claude Code to see which.' };
+  else billing = { kind: 'none', text: 'Claude Code is not signed in. Run claude, then /login, on this machine.' };
+
+  const sessions = store.sessions().filter((s) => !s.demo);
+  const sum = (k) => sessions.reduce((n, s) => n + (s[k] || 0), 0);
+  const top = sessions
+    .map((s) => ({ id: s.id, number: s.number, title: s.title, total: (s.cost || 0) + (s.insightsCost || 0) + (s.suggestCost || 0) }))
+    .filter((x) => x.total > 0)
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 5);
+  return {
+    cli: { ok: ver.ok, version: ver.out || null, error: ver.err },
+    loggedIn: !!(status && status.loggedIn),
+    authMethod: method,
+    apiKeySet,
+    authTokenSet,
+    billing,
+    spend: { chats: sum('cost'), miner: sum('insightsCost'), suggestions: sum('suggestCost'), top },
+  };
+}
+
+function settingsPayload() {
+  return { ...config.describe(), file: config.FILE, machine: config.get('machineName') || os.hostname().split('.')[0], client: config.clientValues() };
+}
+
 async function api(req, res, url) {
+  const blocked = guard(req);
+  if (blocked) return json(res, 403, { error: blocked });
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
   const method = req.method;
 
+  if (parts[0] === 'settings') {
+    if (method === 'GET' && !parts[1]) return json(res, 200, settingsPayload());
+    if (method === 'GET' && parts[1] === 'account') return json(res, 200, await account());
+    if (method === 'POST' && !parts[1]) {
+      const body = await readBody(req);
+      try {
+        config.update(body);
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+      const payload = settingsPayload();
+      broadcast('settings', { machine: payload.machine, demo: config.get('demo'), client: payload.client });
+      return json(res, 200, payload);
+    }
+    if (method === 'POST' && parts[1] === 'test-cli') {
+      const body = await readBody(req);
+      let bin;
+      try {
+        bin = config.validate(config.SETTINGS.find((s) => s.key === 'claudeBin'), body.bin ?? config.get('claudeBin'));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+      const r = await run(bin, ['--version'], 8000);
+      return json(res, 200, { ok: r.ok, version: r.out || null, error: r.err });
+    }
+  }
+  if (method === 'GET' && parts[0] === 'export') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
+    return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
+  }
+  if (method === 'POST' && parts[0] === 'demo-sessions' && parts[1] === 'remove') {
+    const demo = store.sessions().filter((s) => s.demo);
+    for (const s of demo) {
+      runner.stop(s.id);
+      insights.stop(s.id);
+      suggest.stop(s.id);
+      store.remove(s.id);
+      broadcast('removed', { id: s.id });
+    }
+    return json(res, 200, { removed: demo.length });
+  }
   if (method === 'GET' && parts[0] === 'state') {
     const st = store.load();
     return json(res, 200, {
-      machine: process.env.MACHINE_NAME || os.hostname().split('.')[0],
+      machine: config.get('machineName') || os.hostname().split('.')[0],
       build: BUILD,
-      demo: !!process.env.DEMO,
+      demo: config.get('demo'),
+      settings: config.clientValues(),
       sessions: st.sessions.map((s) => ({ ...s, running: runner.isRunning(s.id) })),
       openTabs: st.openTabs || [],
       activeTab: st.activeTab || null,
@@ -144,7 +264,7 @@ async function api(req, res, url) {
           return json(res, 200, { ok: true, session: r.session ? { id: r.session.id } : null });
         } else if (action === 'insights') {
           insights.generate(s.id);
-          return json(res, 202, { ok: true, model: insights.MODEL });
+          return json(res, 202, { ok: true, model: config.get('insightsModel') });
         }
         else if (action === 'patch') {
           const allowed = ['title', 'pinned', 'icon', 'status', 'cwd'];
@@ -190,7 +310,7 @@ const server = http.createServer((req, res) => {
 if (require.main === module) {
   store.load();
   server.listen(PORT, HOST, () => {
-    console.log(`Claude Code IDE on http://${HOST}:${PORT}${process.env.DEMO ? '  (demo mode)' : ''}`);
+    console.log(`Claude Code IDE on http://${HOST}:${PORT}${config.get('demo') ? '  (demo mode)' : ''}`);
   });
   const shutdown = () => {
     runner.stopAll();

@@ -56,7 +56,7 @@ The IDE has no credentials of its own. It runs your `claude` CLI, so it uses wha
 
 Run `/status` in Claude Code to see which account is active. The dollar amounts the IDE shows are Claude Code's estimates ("est."), not charges.
 
-On top of your chat turns, the Prompt Miner makes one call after each turn, and the new-topic check makes one call per message after the first. Turn them off with `INSIGHTS=off` and `SUGGEST_TOPIC=off`, or point them at a cheaper model with `INSIGHTS_MODEL` and `SUGGEST_MODEL`.
+On top of your chat turns, the Prompt Miner makes one call after each turn, and the new-topic check makes one call per message after the first. Turn them off or point them at a cheaper model in **Settings → Prompt Miner** and **Settings → Suggestion cards**. **Settings → Account & usage** shows which account is in use and what your chats have cost.
 
 ## Using it
 
@@ -69,27 +69,39 @@ On top of your chat turns, the Prompt Miner makes one call after each turn, and 
 | Stop a running turn | Esc or **Stop** |
 | Message while Claude works | Type and press Return; it is queued and sent when the turn ends |
 | Compact context | **Compact** (sends `/compact`) |
+| Open Settings | ⚙ or ⌘/Ctrl+, |
 | Insert a file path | **Files** tab, click a file |
 
-## Configuration
+## Settings
+
+Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you make them and apply to the next message, with no restart. Each setting shows where its value comes from (Default, an environment variable, or Saved on the page), and Reset returns it to that fallback.
+
+| Section | What you can set |
+| --- | --- |
+| **Claude Code** | The command to run (with a **Test** button), permission mode, chat model, effort, and a spend cap per turn |
+| **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, and estimated spend in total, by kind and for your costliest chats |
+| **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
+| **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |
+| **Workspace** | Machine name, default folder for new chats, when chats go stale, how long closed chats stay listed, and demo mode |
+| **Server & data** | Port, address and data folder (shown, set at launch), **Export** of every chat and setting, and **Remove demo chats** |
+
+Settings are stored in `data/settings.json`. Choosing *Bypass permissions* asks you to confirm first.
+
+### Environment variables (optional)
+
+Each environment variable is a fallback that a value saved on the Settings page overrides. Three can only be set this way, because they are needed before the page can load:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | Where the server listens |
-| `CLAUDE_BIN` | `claude` | CLI to run |
-| `CLAUDE_PERMISSION_MODE` | `acceptEdits` | Passed to `--permission-mode` |
-| `CLAUDE_MODEL` | CLI default | Passed to `--model` |
-| `MACHINE_NAME` | hostname | Name in the top bar |
-| `IDE_DATA_DIR` | `./data` | Where state is stored |
-| `DEMO` | unset | Scripted turns instead of the CLI |
-| `NO_SEED` | unset | Start with no demo sessions |
-| `INSIGHTS` | on | `off` stops writing Prompt Miner cards after each turn (↻ still works) |
-| `INSIGHTS_MODEL` | `claude-opus-5-5` | Model for Prompt Miner cards and the suggestions that come with them |
-| `SUGGEST_TOPIC` | on | `off` stops the new-topic check on each message |
-| `SUGGEST_MODEL` | `INSIGHTS_MODEL` | Model for the new-topic check |
-| `SUGGEST_COMPACT_AT` | `0.5` | Context share at which the Compact card appears |
+| `IDE_DATA_DIR` | `./data` | Where chats and settings are stored |
+| `NO_SEED` | unset | Start with no demo chats |
 
-The server listens on localhost only by default. It runs Claude Code with file-edit permissions in the folders you give it, so do not expose it on a network without adding authentication.
+The others match settings on the page: `CLAUDE_BIN`, `CLAUDE_PERMISSION_MODE`, `CLAUDE_MODEL`, `CLAUDE_EFFORT`, `CLAUDE_MAX_BUDGET_USD`, `MACHINE_NAME`, `IDE_DEFAULT_CWD`, `DEMO`, `INSIGHTS` (`off`), `INSIGHTS_MODEL`, `INSIGHTS_TIMEOUT_MS`, `INSIGHTS_MAX_CHARS`, `SUGGEST_TOPIC` (`off`), `SUGGEST_MODEL` and `SUGGEST_COMPACT_AT` (0 to 1).
+
+### Security
+
+The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings. Don't expose it on a network without adding authentication.
 
 ## Tests
 

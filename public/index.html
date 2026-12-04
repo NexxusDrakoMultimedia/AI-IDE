@@ -17,6 +17,7 @@
     <span class="demo-badge" id="demoBadge" hidden>Demo mode</span>
     <span class="spacer"></span>
     <span class="clock" id="clock"></span>
+    <button class="icon-btn gear" id="openSettings" title="Settings (⌘,)">⚙</button>
   </div>
 
   <main class="ide">
@@ -97,7 +98,18 @@
     </form>
   </dialog>
 
+  <section class="settings" id="settings" hidden aria-label="Settings">
+    <nav class="set-nav">
+      <div class="set-nav-head"><b>Settings</b><button class="icon-btn" id="closeSettings" title="Close (Esc)">✕</button></div>
+      <label class="search set-search"><span>⌕</span><input id="setSearch" placeholder="Search settings" autocomplete="off"></label>
+      <div id="setGroups"></div>
+      <p class="set-file" id="setFile"></p>
+    </nav>
+    <div class="set-main" id="setMain"></div>
+  </section>
+
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
+  <script src="settings.js"></script>
 </body>
 </html>
