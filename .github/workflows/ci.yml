@@ -84,7 +84,8 @@ jobs:
           path: ${{ steps.package.outputs.file }}
           if-no-files-found: error
 
-  # Pushing a tag such as v0.2.0 publishes the executables as a GitHub release.
+  # Pushing a tag such as v0.2.0 publishes the executables as a GitHub release, with that
+  # version's CHANGELOG.md section as its notes. The tag must match package.json's version.
   release:
     name: Release
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
@@ -93,17 +94,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Release notes from CHANGELOG.md
+        run: node scripts/release-notes.js "$GITHUB_REF_NAME" "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
       - name: Publish the release
-        # A re-run of the tag's workflow replaces the files of the release it already made.
+        # A re-run of the tag's workflow replaces the files and notes of the release it already
+        # made. A version with a pre-release suffix (v1.0.0-rc.1) is marked as a pre-release.
         run: |
+          pre=()
+          if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then pre=(--prerelease); fi
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag "${pre[@]}"
           fi
         env:
           GH_TOKEN: ${{ github.token }}
