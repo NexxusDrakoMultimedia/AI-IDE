@@ -33,7 +33,10 @@ A fresh install is seeded with demo sessions so the layout is populated. Seeded 
 ## How it works
 
 - `server.js` serves the UI, a JSON API and a server-sent event stream (`/api/events`) that pushes every session change to the browser.
-- `lib/runner.js` runs each message as one `claude -p --output-format stream-json --verbose` turn in the session's folder, resuming the same Claude session with `--resume` so the conversation continues. Tool calls become collapsible step groups, edits become diffs, usage becomes the context bar.
+- `lib/runner.js` runs each message as one `claude -p --input-format stream-json --output-format stream-json` turn in the session's folder, resuming the same Claude session with `--resume` so the conversation continues. Tool calls become collapsible step groups, edits become diffs, usage becomes the context bar.
+- **Approvals.** Turns run with `--permission-prompt-tool stdio`, so when Claude needs permission the CLI asks the IDE instead of refusing. The request shows up in the chat as a card with the command, diff or plan, and **Allow**, **Allow and remember** (applies the CLI's own suggestion, such as accepting edits for the rest of the run or allowing `npm test` in this project), **Deny**, or **Deny and say why**. The chat moves to *Waiting on you* until you answer. Which calls ask depends on the permission mode in Settings: *Ask every time* asks before every edit and command; *Accept edits* asks only before commands and other risky tools.
+- **Images.** Paste, drop or 📎-attach up to 6 PNG, JPEG, GIF or WebP images (5 MB each) to a message. They are saved under `data/uploads` and sent to Claude with the text.
+- **Worktrees.** Tick *Work in its own git worktree* when starting a chat (or turn it on for every chat in Settings) and the chat gets its own branch, `ide/<number>-<title>`, checked out under `data/worktrees`. Parallel chats in one repo then never edit the same files. The chat header shows how many commits are ready; **Merge into main** merges them back with `--no-ff` (refusing when there is uncommitted work, and aborting cleanly on a conflict), and **Remove worktree** deletes the folder, keeping the branch unless it is fully merged.
 - After a turn, a reply that asks questions puts the session in **Waiting on you** (amber, blinking). A reply that ends in a numbered menu puts a **Yes / Decline** card in the right rail; Yes sends option 1.
 - `lib/insights.js` is the **Prompt Miner**. After each turn it asks Claude (one `claude -p --json-schema` call, no tools) to read the transcript and write six cards: the one thing to learn, the one thing to do, what your message meant, why you had to say it, what should change, and whether CLAUDE.md should change. Cards marked DONE are ones the transcript shows were finished. ↻ rewrites them on demand.
 - `lib/suggest.js` adds **suggestion cards** inline in the chat:
@@ -45,7 +48,8 @@ A fresh install is seeded with demo sessions so the layout is populated. Seeded 
 
   Each card shows exactly what will be sent before you accept it, and a dismissed card is not offered again.
 - `lib/store.js` keeps everything in `data/state.json`.
-- The **Shipped** rail reads live `git` state (last commit, pushed or not, uncommitted files) for every repo a session runs in.
+- The **Shipped** rail reads live `git` state (branch, last commit, pushed or not, uncommitted files) for every repo a session runs in, worktrees included. Each card has **Diff** (every uncommitted change), **Commit…** (stages everything; *Write it for me* asks Claude for a message from the diff), **Push**, and **Open PR**, which opens GitHub's or GitLab's new pull request page for the branch, pushing first if needed.
+- **Import** (⤓ above the session list) lists the chats in your Claude Code history (`~/.claude/projects`, or `$CLAUDE_CONFIG_DIR/projects`). An imported chat shows the old messages and resumes the same conversation.
 
 ## Billing: subscription or API credits?
 
@@ -71,6 +75,14 @@ On top of your chat turns, the Prompt Miner makes one call after each turn, and 
 | Compact context | **Compact** (sends `/compact`) |
 | Open Settings | ⚙ or ⌘/Ctrl+, |
 | Insert a file path | **Files** tab, click a file |
+| Run any command or jump to a chat | ⌘/Ctrl+K |
+| Attach images | Paste, drop, or 📎 |
+| Answer an approval | The buttons on the card in the chat |
+| Import Claude Code chats | ⤓ above the session list |
+
+**Notifications.** With *Desktop notifications* on (Settings → Workspace), the IDE tells you when a chat finishes, waits on you or needs an approval while you're looking at another chat, tab or app. The first time, use 🔔 *Turn on notifications* in the top bar so the browser can ask for permission. Clicking a notification opens that chat.
+
+**On a phone.** Narrow screens show one section at a time, with Chats, Chat, Insights and Repos in a bottom bar; the Chats button shows how many chats are waiting on you. See *Remote access* below to reach the IDE from a phone.
 
 ## Settings
 
@@ -82,7 +94,8 @@ Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you ma
 | **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, and estimated spend in total, by kind and for your costliest chats |
 | **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
 | **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |
-| **Workspace** | Machine name, default folder for new chats, when chats go stale, how long closed chats stay listed, and demo mode |
+| **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, when chats go stale, how long closed chats stay listed, and demo mode |
+| **Remote access** | A password for opening the IDE from other devices, with steps for doing so |
 | **Server & data** | Port, address and data folder (shown, set at launch), **Export** of every chat and setting, and **Remove demo chats** |
 
 Settings are stored in `data/settings.json`. Choosing *Bypass permissions* asks you to confirm first.
@@ -96,16 +109,31 @@ Each environment variable is a fallback that a value saved on the Settings page 
 | `PORT` / `HOST` | `4317` / `127.0.0.1` | Where the server listens |
 | `IDE_DATA_DIR` | `./data` | Where chats and settings are stored |
 | `NO_SEED` | unset | Start with no demo chats |
-| `IDE_ALLOWED_HOSTS` | unset | Extra host names the server answers to, comma-separated (for example a name in `/etc/hosts` that points at this machine) |
+| `IDE_ALLOWED_HOSTS` | unset | Extra host names the server answers to, comma-separated (for example a name in `/etc/hosts` that points at this machine). Not needed once a password is set |
+| `IDE_PASSWORD` | unset | A login password, as an alternative to setting one on the Settings page |
+| `IDE_ALLOW_NO_PASSWORD` | unset | Let the server listen on a network address without a password, for when something in front of it already handles login |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Where Import looks for Claude Code's history |
 
 The others match settings on the page: `CLAUDE_BIN`, `CLAUDE_PERMISSION_MODE`, `CLAUDE_MODEL`, `CLAUDE_EFFORT`, `CLAUDE_MAX_BUDGET_USD`, `MACHINE_NAME`, `IDE_DEFAULT_CWD`, `DEMO`, `INSIGHTS` (`off`), `INSIGHTS_MODEL`, `INSIGHTS_TIMEOUT_MS`, `INSIGHTS_MAX_CHARS`, `SUGGEST_TOPIC` (`off`), `SUGGEST_MODEL` and `SUGGEST_COMPACT_AT` (0 to 1).
 
 ### Security
 
-The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. If you set `HOST` to a specific address, that address is also allowed; to reach it by another name, list the name in `IDE_ALLOWED_HOSTS`. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings. Don't expose it on a network without adding authentication.
+The server can run commands, so it answers only this machine. It listens on 127.0.0.1 and refuses requests whose Host header isn't local, which blocks DNS rebinding. If you set `HOST` to a specific address, that address is also allowed; to reach it by another name, list the name in `IDE_ALLOWED_HOSTS`. It also refuses any request that changes something unless it is JSON from the IDE's own page, so another website open in your browser can't start chats or change settings.
+
+### Remote access
+
+To use the IDE from a phone or another computer:
+
+1. Set a password in **Settings → Remote access** (or start with `IDE_PASSWORD`). Only a salted scrypt hash is stored.
+2. Restart with `HOST=0.0.0.0 npm start`, or your VPN address instead of `0.0.0.0`. The server refuses to listen on a network address without a password.
+3. Open `http://<this computer's address>:4317` on the other device and log in. On a phone you can add it to the home screen.
+
+With a password set, every page and API call needs a login cookie (HttpOnly, SameSite=Strict, 30 days), so the server answers any host name. Wrong passwords are limited to 10 per address per 15 minutes. Changing the password logs out every other browser. Traffic is plain HTTP, so use this over a VPN such as Tailscale, an SSH tunnel or an HTTPS proxy, never the open internet.
 
 ## Tests
 
 ```bash
 npm test
 ```
+
+The tests use a stand-in for the CLI (`test/fixtures/fake-claude.js`) and temporary git repositories, so they need `git` but not Claude Code or an account. GitHub Actions runs them on Node 20 and 22 for every push and pull request (`.github/workflows/test.yml`).
