@@ -676,3 +676,5 @@ mark.fm.cur { background: var(--amber-dot); color: #1b1404; }
 .rw-files summary { cursor: pointer; color: var(--muted); }
 .rw-files ul { margin: 4px 0 6px; padding-left: 18px; font-family: var(--mono, monospace); }
 .rw-files .rw-del li { color: var(--red, #c4314b); }
+.budget-chip { color: var(--red, #c4314b); border-color: currentColor; }
+.muted.small { font-size: 11px; }

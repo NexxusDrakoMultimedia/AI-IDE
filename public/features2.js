@@ -258,8 +258,8 @@ function renderCompare() {
       const wt = s.worktree && !s.worktree.removed;
       return `<tr><td><b>${esc(shortModel(s.compare.model))}</b><div class="muted">${num(s)}</div></td><td>${s.needsApproval ? '🔐 needs approval' : s.status === 'working' ? '<span class="spinner"></span> working' : s.status === 'waiting' ? 'waiting on you' : s.status}</td>
         <td>${live ? msText(live) + '…' : msText(s.totalTurnMs)}</td><td>${s.cost ? usd(s.cost) : '–'}</td>
-        <td>${st ? `${st.files} file${st.files === 1 ? '' : 's'} <span class="add-t">+${st.add}</span> <span class="del-t">−${st.del}</span>` : '–'}</td>
-        <td class="cmp-btns"><button class="wt-btn" data-cmp-open="${s.id}">Open</button><button class="wt-btn" data-cmp-review="${s.id}" ${s.baseSnapshot ? '' : 'disabled'}>Review</button>${wt ? `<button class="wt-btn" data-cmp-keep="${s.id}" ${s.status === 'working' ? 'disabled' : ''} title="Merge this one's worktree and remove the others">Keep this one</button>` : ''}</td></tr>`;
+        <td>${st ? `${st.files} file${st.files === 1 ? '' : 's'} <span class="add-t">+${st.add}</span> <span class="del-t">−${st.del}</span>` : '–'}${!s.baseSnapshot ? '<div class="muted small">Snapshots are off</div>' : ''}</td>
+        <td class="cmp-btns"><button class="wt-btn" data-cmp-open="${s.id}">Open</button><button class="wt-btn" data-cmp-review="${s.id}" ${s.baseSnapshot ? '' : 'disabled title="Review needs snapshots (Settings → Workspace)"'}>Review</button>${wt ? `<button class="wt-btn" data-cmp-keep="${s.id}" ${s.status === 'working' ? 'disabled' : ''} title="Merge this one's worktree and remove the others">Keep this one</button>` : ''}</td></tr>`;
     })
     .join('')}</tbody></table><p class="muted">Each chat works on its own branch. Keep this one merges its commits into ${esc((chats[0].worktree && chats[0].worktree.baseBranch) || 'the base branch')} (ask Claude to commit first) and removes the other worktrees.</p>`;
 }
@@ -300,7 +300,9 @@ async function openPreview(port) {
   }
   if (r.note) toast(r.note);
   pv.port = port;
-  pv.url = r.direct ? `${location.protocol}//${location.hostname}:${port}/` : `${location.protocol}//${location.hostname}:${r.proxyPort}/`;
+  // On this machine, localhost: a dev server often listens only there, not on 127.0.0.1's name.
+  const host = /^(127\.\d+\.\d+\.\d+|\[::1\]|localhost)$/.test(location.hostname) ? 'localhost' : location.hostname;
+  pv.url = r.proxyUrl || (r.direct ? `http://${host}:${port}/` : `${location.protocol}//${location.hostname}:${r.proxyPort}/`);
   $('preview').hidden = false;
   document.body.classList.add('preview-open');
   const ports = [...new Set([port, ...((s && s.previewPorts) || [])])];
@@ -497,7 +499,7 @@ async function renderCcFiles(el, reload = true) {
   el.innerHTML = `
     <div class="set-card"><div class="cc-row"><label>Edit <select id="ccScope">${ccScopes().map((x) => `<option value="${esc(x.v)}" ${x.v === cc.scope ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}</select></label>
       ${d.files.local ? `<label>File <select id="ccFile"><option value="settings" ${fileKey === 'settings' ? 'selected' : ''}>.claude/settings.json (shared, committed)</option><option value="local" ${fileKey === 'local' ? 'selected' : ''}>.claude/settings.local.json (just you)</option></select></label>` : ''}</div>
-      <p class="muted">Changes apply to Claude Code everywhere, including the CLI, from the next turn. The previous version of each file is kept as <code>.bak</code>.</p></div>
+      <p class="muted">Changes apply to Claude Code everywhere, including the CLI, from the next turn. The previous version of each file is kept in the IDE’s data folder, under <code>backups</code>.</p></div>
     <div class="set-card"><h3>CLAUDE.md <span class="muted">${esc(d.files.claudeMd.path)}</span></h3>
       <textarea id="ccMd" class="cc-text" rows="10" spellcheck="true" placeholder="Instructions Claude reads at the start of every chat${cc.scope === 'user' ? ', in every project' : ' in this project'}">${esc(md !== undefined ? md : d.files.claudeMd.text)}</textarea>
       <div class="cc-actions"><span class="muted" id="ccMdState">${md !== undefined && md !== d.files.claudeMd.text ? 'Not saved' : ''}</span><button class="set-btn" data-cc-save="claudeMd">Save CLAUDE.md</button></div></div>
@@ -532,7 +534,7 @@ function mcpHtml() {
 }
 async function loadMcp() {
   try {
-    cc.mcp = await api(`mcp${cc.scope === 'user' ? '' : `?repo=${encodeURIComponent(cc.scope)}`}`);
+    cc.mcp = await api('mcp', { body: { action: 'list', repo: cc.scope === 'user' ? undefined : cc.scope } });
   } catch (e) {
     cc.mcp = { error: e.message };
   }
@@ -638,6 +640,8 @@ function afterRenderChat(s) {
   if (!$('findBar').hidden && fd.q) applyFind(false);
 }
 function bindFeatures2() {
+  $('budgetChip').onclick = () => window.openSettings && window.openSettings('account');
+  refreshBudget();
   $('cbar').addEventListener('change', (e) => {
     if (e.target.id === 'modeSel') setPref('mode', e.target.value);
     if (e.target.id === 'modelSel') setPref('model', e.target.value);
@@ -733,3 +737,17 @@ function bindFeatures2() {
   }, true);
 }
 bindFeatures2();
+
+/* ---------- over-budget chip: stays until tomorrow or until the budget is raised ---------- */
+let budgetTimer = null;
+function refreshBudget() {
+  clearTimeout(budgetTimer);
+  budgetTimer = setTimeout(async () => {
+    try {
+      const b = await api('spend/today');
+      const chip = $('budgetChip');
+      chip.hidden = !b.over;
+      chip.textContent = b.over ? `Over budget · ${usd(b.spent)} / ${usd(b.budget)}${b.stop ? ' · new turns paused' : ''}` : '';
+    } catch {}
+  }, 300);
+}

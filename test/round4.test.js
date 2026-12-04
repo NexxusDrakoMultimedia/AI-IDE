@@ -410,7 +410,15 @@ test('Claude Code files: permissions and hooks are merged into settings.json wit
   assert.deepStrictEqual(saved.permissions.allow, ['Bash(npm test:*)']);
   assert.strictEqual(saved.permissions.defaultMode, 'acceptEdits');
   assert.strictEqual(saved.hooks.PostToolUse[0].hooks[0].command, 'echo hi');
-  assert.ok(fs.existsSync(path.join(home, 'settings.json.bak')));
+  assert.ok(fs.existsSync(claudeconfig.backupOf(path.join(home, 'settings.json'))), 'a backup in the data folder');
+  assert.ok(!fs.existsSync(path.join(home, 'settings.json.bak')), 'not next to the file');
+  // A symlinked settings file stays a symlink.
+  const real = path.join(tmp, 'dotfiles-settings.json');
+  fs.renameSync(path.join(home, 'settings.json'), real);
+  fs.symlinkSync(real, path.join(home, 'settings.json'));
+  claudeconfig.writeSettings('user', null, 'settings', { permissions: { allow: ['Read'], deny: [], ask: [], additionalDirectories: [], defaultMode: 'default' } });
+  assert.ok(fs.lstatSync(path.join(home, 'settings.json')).isSymbolicLink());
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(real, 'utf8')).permissions.allow, ['Read']);
   assert.throws(() => claudeconfig.writeSettings('user', null, 'settings', { hooks: { 'not an event': [] } }));
   assert.throws(() => claudeconfig.writeSettings('user', null, 'settings', { permissions: { allow: ['ok', 5] } }));
   claudeconfig.writeClaudeMd('user', null, '# Be brief\n');
@@ -432,7 +440,7 @@ test('preview proxy: needs the IDE login, forwards to the chosen port without ID
   let seen = null;
   const app = http.createServer((req, res) => {
     seen = req.headers;
-    res.writeHead(200, { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'" });
+    res.writeHead(200, { 'X-Frame-Options': 'DENY', 'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'", 'Set-Cookie': ['ide_auth=evil; Path=/', 'app=2; Path=/', 'ide_preview=4317'] });
     res.end('hello from the app');
   });
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
@@ -448,6 +456,26 @@ test('preview proxy: needs the IDE login, forwards to the chosen port without ID
   const r = await get(`ide_preview=${appPort}`);
   assert.strictEqual(r.status, 401);
   assert.strictEqual(seen, null);
+  // Logged in: forwarded, without the IDE's cookies, and the app cannot set them.
+  const auth = require('../lib/auth');
+  process.env.IDE_PASSWORD = 'pw';
+  try {
+    const token = auth.newLogin('test');
+    assert.strictEqual((await get(`ide_preview=${appPort}`)).status, 401, 'a password alone is not a login');
+    const ok = await get(`ide_auth=${token}; ide_preview=${appPort}; app=1`);
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.body, 'hello from the app');
+    assert.strictEqual(seen.cookie, 'app=1');
+    assert.strictEqual(seen.host, `127.0.0.1:${appPort}`);
+    assert.ok(!ok.headers['x-frame-options']);
+    assert.ok(!/frame-ancestors/.test(ok.headers['content-security-policy']));
+    assert.deepStrictEqual(ok.headers['set-cookie'], ['app=2; Path=/']);
+  } finally {
+    delete process.env.IDE_PASSWORD;
+  }
+  assert.strictEqual(preview.rewriteLocation(`http://localhost:${5173}/a?b`, 5173), '/a?b');
+  assert.strictEqual(preview.rewriteLocation('http://localhost:5173', 5173), '/');
+  assert.strictEqual(preview.rewriteLocation('http://localhost:51730/x', 5173), 'http://localhost:51730/x', 'only the exact port');
   app.close();
   proxy.close();
 });
@@ -502,6 +530,40 @@ test('HTTP: prefs, tags, archive, changes, revert, rewind and spend endpoints', 
     assert.strictEqual(rw.status, 200);
     assert.strictEqual(rw.body.text, 'edit:g.txt=G');
     assert.ok(!fs.existsSync(path.join(dir, 'g.txt')));
+
+    // MCP listing starts servers, so it is POST only.
+    assert.strictEqual((await get('mcp')).status, 405);
+    // Over the daily budget: no new chat with a message, no compare, and the chip knows.
+    spend.record({ session: null, usd: 5 });
+    config.update({ dailyBudgetUsd: 1, dailyBudgetStop: true });
+    try {
+      const t = await get('spend/today');
+      assert.ok(t.body.over && t.body.stop);
+      const before = store.sessions().length;
+      assert.strictEqual((await post('sessions', { cwd: dir, text: 'plain hi' })).status, 409);
+      assert.strictEqual((await post('compare', { cwd: dir, text: 'x', models: ['a', 'b'] })).status, 409);
+      assert.strictEqual(store.sessions().length, before, 'nothing was created');
+    } finally {
+      config.update({ dailyBudgetUsd: 0, dailyBudgetStop: false });
+    }
+
+    // Compare: one chat per model, each in its own worktree with its model, and per-chat stats.
+    const cmp = await post('compare', { cwd: dir, text: 'edit:c.txt=C', models: ['m-one', 'm-two'] });
+    assert.strictEqual(cmp.status, 201);
+    const chats = cmp.body.ids.map((id) => store.get(id));
+    for (const c of chats) await done(c);
+    assert.deepStrictEqual(chats.map((c) => c.prefs.model), ['m-one', 'm-two']);
+    assert.notStrictEqual(chats[0].worktree.path, chats[1].worktree.path);
+    for (const c of chats) assert.ok(fs.existsSync(path.join(c.cwd, 'c.txt')), 'each edited its own worktree');
+    assert.ok(!fs.existsSync(path.join(dir, 'c.txt')), 'the main checkout is untouched');
+    const st = await get(`compare/${cmp.body.group}`);
+    assert.deepStrictEqual(st.body.chats.map((c) => c.stat && c.stat.files), [1, 1]);
+    for (const c of chats) {
+      const snaps = [c.baseSnapshot.commit];
+      assert.strictEqual((await fetch(`${base}/api/sessions/${c.id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })).status, 200);
+      const refs = execFileSync('git', ['for-each-ref', 'refs/ide/snapshots'], { cwd: dir }).toString();
+      assert.ok(!refs.includes(snaps[0]), 'deleting a worktree chat releases its snapshot');
+    }
 
     const sp = await get('spend?days=7');
     assert.strictEqual(sp.status, 200);

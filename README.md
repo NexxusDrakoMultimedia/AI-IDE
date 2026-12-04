@@ -146,7 +146,7 @@ Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you ma
 | Section | What you can set |
 | --- | --- |
 | **Claude Code** | The command to run (with a **Test** button), permission mode, chat model, effort, a spend cap per turn, and snapshots for rewind |
-| **Claude Code files** | Claude Code's own files, for you everywhere (`~/.claude`) or for a project: CLAUDE.md, permission rules (allow, ask, deny, default mode, extra folders), hooks as JSON, and MCP servers (listed with their health, added or removed with `claude mcp`). The CLI reads the same files. The old version of each file is kept as `.bak` |
+| **Claude Code files** | Claude Code's own files, for you everywhere (`~/.claude`) or for a project: CLAUDE.md, permission rules (allow, ask, deny, default mode, extra folders), hooks as JSON, and MCP servers (listed with their health, added or removed with `claude mcp`). The CLI reads the same files. The old version of each file is kept in the IDE's data folder under `backups/`, not in the repository |
 | **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, estimated spend in total, by kind and for your costliest chats, a spend history chart by day (7, 30 or 90 days) with totals by repository and chat, and a daily budget that warns you, or stops new turns, once passed |
 | **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
 | **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |

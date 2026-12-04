@@ -1289,6 +1289,7 @@ function connect() {
       refreshRepos();
       refreshWorktree(s);
       if (s.id === ui.active) reloadPreview();
+      refreshBudget();
       if ($('compareDialog').open && s.compare && s.compare.group === ui.compareGroup) openCompare(ui.compareGroup);
     }
     if ($('compareDialog').open && s.compare) renderCompare();
@@ -1306,6 +1307,7 @@ function connect() {
   });
   es.addEventListener('settings', (e) => {
     const d = JSON.parse(e.data);
+    if (typeof refreshBudget === 'function') refreshBudget();
     $('machineName').textContent = d.machine;
     $('demoBadge').hidden = !d.demo;
     ui.settings = d.client;
@@ -1322,6 +1324,7 @@ function connect() {
   es.addEventListener('term', (e) => termEvent(JSON.parse(e.data)));
   es.addEventListener('budget', (e) => {
     const d = JSON.parse(e.data);
+    refreshBudget();
     const msg = `Today’s estimated spend (${usd(d.spent)}) passed your daily budget of ${usd(d.budget)}.${ui.settings.dailyBudgetStop ? ' New turns are paused until tomorrow or until you raise the budget.' : ''}`;
     toast(msg);
     try {

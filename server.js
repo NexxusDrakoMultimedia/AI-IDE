@@ -342,12 +342,23 @@ async function api(req, res, url) {
     const body = await readBody(req);
     const port = Number(body.port);
     if (!preview.validPort(port) || port === PORT) return json(res, 400, { error: 'Choose a port between 1024 and 65535' });
-    const proxied = !isLoopback(hostName(req.headers.host)) && previewStarted;
+    const local = isLoopback(hostName(req.headers.host));
+    // IDE_PREVIEW_URL: where browsers reach the proxy when something in front of the IDE
+    // (an HTTPS reverse proxy, a tunnel) forwards a separate address to it.
+    const proxyUrl = process.env.IDE_PREVIEW_URL && /^https?:\/\//.test(process.env.IDE_PREVIEW_URL) ? process.env.IDE_PREVIEW_URL.replace(/\/?$/, '/') : null;
+    const proxied = !local && (previewStarted || proxyUrl);
     if (proxied) res.setHeader('Set-Cookie', preview.cookieFor(port, isHttps(req)));
-    return json(res, 200, { direct: !proxied, proxyPort: proxied || null, note: proxied ? null : isLoopback(hostName(req.headers.host)) ? null : 'Previews from another device need a password (Settings → Remote access) and a restart.' });
+    let note = null;
+    if (!local && !proxied) {
+      if (!auth.enabled()) note = 'Previews from another device need a password (Settings → Remote access) and a restart.';
+      else if (isLoopback(HOST)) note = 'The IDE listens only on this machine, so the preview proxy is off. Start it with --host 0.0.0.0, or set IDE_PREVIEW_URL to the address your reverse proxy forwards to the preview port.';
+      else note = 'The preview proxy is not running (see the server log). Showing the port directly.';
+    } else if (!local && isHttps(req) && !proxyUrl) note = `The preview opens on port ${previewStarted} over plain HTTP. Behind an HTTPS proxy, forward a second address to that port and set IDE_PREVIEW_URL.`;
+    return json(res, 200, { direct: !proxied, proxyPort: proxied && !proxyUrl ? previewStarted : null, proxyUrl, note });
   }
   if (parts[0] === 'claude-config') {
-    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, 600_000);
+    // JSON escaping can double the text (and \u escapes more), so allow well over the CLAUDE.md limit.
+    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, claudeconfig.MAX_CLAUDE_MD * 6 + 100_000);
     const scope = q.scope === 'project' ? 'project' : 'user';
     const top = scope === 'project' ? await knownRepo(q.repo) : null;
     if (scope === 'project' && !top) return json(res, 404, { error: 'No chat works in that repository' });
@@ -360,12 +371,15 @@ async function api(req, res, url) {
     }
   }
   if (parts[0] === 'mcp') {
-    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req);
+    // Only POST: listing starts every configured MCP server, so it gets the same JSON and
+    // Origin checks as any other action.
+    if (method !== 'POST') return json(res, 405, { error: 'Use POST' });
+    const q = await readBody(req);
     const top = q.repo ? await knownRepo(q.repo) : null;
     if (q.repo && !top) return json(res, 404, { error: 'No chat works in that repository' });
     const cwd = top || os.homedir();
     try {
-      if (method === 'GET') return json(res, 200, await claudeconfig.mcpList(cwd));
+      if (q.action === 'list') return json(res, 200, await claudeconfig.mcpList(cwd));
       if (q.action === 'add') return json(res, 200, { message: await claudeconfig.mcpAdd(cwd, q) });
       if (q.action === 'remove') return json(res, 200, { message: await claudeconfig.mcpRemove(cwd, q.name, q.scope) });
       return json(res, 400, { error: 'Unknown action' });
@@ -383,6 +397,7 @@ async function api(req, res, url) {
     if (models.some((m) => !/^[\w.\-\[\]]{1,80}$/.test(m))) return json(res, 400, { error: 'That does not look like a model name' });
     const cwd = body.cwd || config.get('defaultCwd') || process.cwd();
     if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
+    if (budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
     if (!(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Comparing needs a git repository, so each model works in its own worktree' });
     const group = crypto.randomUUID().slice(0, 8);
     const title = P.short(String(body.title || '').trim() || text, 50);
@@ -421,15 +436,29 @@ async function api(req, res, url) {
     const out = [];
     for (const s of chats) {
       let stat = null;
-      if (s.baseSnapshot && !(s.worktree && s.worktree.removed)) {
+      const gone = s.worktree && s.worktree.removed;
+      if (s.baseSnapshot && !gone) {
         try {
           const { files } = await snapshot.changes(s.baseSnapshot);
           stat = { files: files.length, add: files.reduce((n, f) => n + f.add, 0), del: files.reduce((n, f) => n + f.del, 0) };
         } catch {}
+      } else if (s.worktree && !gone && s.worktree.startCommit && fs.existsSync(s.worktree.path)) {
+        // Snapshots off: compare the worktree with the commit it started from.
+        const num = await gitlib.git(s.worktree.path, ['diff', '--numstat', s.worktree.startCommit]);
+        const untracked = await gitlib.git(s.worktree.path, ['ls-files', '--others', '--exclude-standard']);
+        if (num !== null) {
+          const rows = num ? num.split('\n').map((l) => l.split('\t')) : [];
+          stat = { files: rows.length + (untracked ? untracked.split('\n').length : 0), add: rows.reduce((n, r) => n + (Number(r[0]) || 0), 0), del: rows.reduce((n, r) => n + (Number(r[1]) || 0), 0), noReview: true };
+        }
       }
-      out.push({ id: s.id, stat });
+      out.push({ id: s.id, stat, snapshots: !!s.baseSnapshot });
     }
     return json(res, 200, { chats: out });
+  }
+  if (method === 'GET' && parts[0] === 'spend' && parts[1] === 'today') {
+    const budget = config.get('dailyBudgetUsd') || 0;
+    const spent = spend.today();
+    return json(res, 200, { spent, budget, over: budget > 0 && spent >= budget, stop: !!config.get('dailyBudgetStop') });
   }
   if (method === 'GET' && parts[0] === 'spend') {
     const days = Math.min(120, Math.max(7, Number(url.searchParams.get('days')) || 30));
@@ -540,6 +569,7 @@ async function api(req, res, url) {
   if (method === 'POST' && parts[0] === 'sessions' && !parts[1]) {
     const body = await readBody(req);
     if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `Folder not found: ${body.cwd}` });
+    if (body.text && !body.demo && budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
     const { worktree: wantWorktree, ...fields } = body;
     const s = store.create(fields);
     if (wantWorktree) {
@@ -554,7 +584,15 @@ async function api(req, res, url) {
       }
     }
     broadcast('session', s);
-    if (body.text) runner.send(s.id, body.text);
+    if (body.text) {
+      try {
+        runner.send(s.id, body.text);
+      } catch (e) {
+        s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
+        store.save();
+        broadcast('session', s);
+      }
+    }
     return json(res, 201, s);
   }
   if (parts[0] === 'sessions' && parts[1]) {
@@ -681,7 +719,15 @@ async function api(req, res, url) {
           const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
           s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
         } else if (body.action === 'remove') {
+          // The chats in this worktree can no longer rewind; give their snapshot refs back first.
+          const keep = new Set(store.sessions().filter((o) => !peers.includes(o)).flatMap((o) => snapsOf(o).map((n) => n.commit)));
+          const theirs = peers.flatMap(snapsOf).filter((n) => !keep.has(n.commit));
           const r = await worktree.remove(s.worktree, { force: !!body.force });
+          await snapshot.release(theirs.map((n) => ({ ...n, top: s.worktree.base }))).catch(() => {});
+          for (const o of peers) {
+            delete o.baseSnapshot;
+            for (const t of o.transcript) if (t.snapshot) delete t.snapshot;
+          }
           for (const o of peers) {
             o.worktree.removed = true;
             o.status = 'closed';
@@ -699,15 +745,16 @@ async function api(req, res, url) {
     }
     if (method === 'DELETE' && !action) {
       runner.stop(s.id);
+      // Snapshot refs first: a worktree chat's snapshots are released from inside the worktree,
+      // which may be removed next.
+      const others = new Set(store.sessions().filter((o) => o.id !== s.id).flatMap((o) => snapsOf(o).map((n) => n.commit)));
+      await snapshot.release(snapsOf(s).filter((n) => !others.has(n.commit))).catch(() => {});
       // Remove a clean worktree; one with uncommitted work stays on disk.
       const sharedWith = s.worktree && store.sessions().some((o) => o.id !== s.id && o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
       if (s.worktree && !s.worktree.removed && !sharedWith) await worktree.remove(s.worktree).catch(() => {});
       insights.stop(s.id);
       suggest.stop(s.id);
       terminal.close(s.id);
-      const snapsOf = (x) => [x.baseSnapshot, ...x.transcript.map((t) => t.snapshot)].filter(Boolean);
-      const others = new Set(store.sessions().filter((o) => o.id !== s.id).flatMap((o) => snapsOf(o).map((n) => n.commit)));
-      snapshot.release(snapsOf(s).filter((n) => !others.has(n.commit))).catch(() => {});
       store.remove(s.id);
       broadcast('removed', { id: s.id });
       return json(res, 200, { ok: true });
@@ -831,7 +878,9 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
     process.exit(1);
   }
   store.load();
-  if (previewProxyPort()) previewStarted = preview.start(previewProxyPort(), HOST) && previewProxyPort();
+  const pp = previewProxyPort();
+  if (pp && (!Number.isInteger(pp) || pp < 1 || pp > 65535 || pp === PORT)) console.error(`Not starting the preview proxy: port ${pp} is not usable. Set PREVIEW_PORT to a free port.`);
+  else if (pp) preview.start(pp, HOST, { idePort: PORT, onListening: (p) => (previewStarted = p), onError: () => (previewStarted = null) });
   const shown = HOST === '0.0.0.0' || HOST === '::' ? 'localhost' : HOST.includes(':') ? `[${HOST}]` : HOST;
   const url = `http://${shown}:${PORT}/`;
   server.on('error', (e) => {
@@ -864,6 +913,14 @@ If something in front of this server already handles login, set IDE_ALLOW_NO_PAS
 if (require.main === module) start();
 
 // The preview proxy runs only when the IDE is reachable from other machines (with a password).
+// Why a new turn would be refused because of the daily budget, or null.
+function budgetRefusal() {
+  if (config.get('demo')) return null;
+  const over = spend.overBudget();
+  return over ? `Today’s estimated spend ($${over.spent.toFixed(2)}) is over your daily budget ($${over.budget.toFixed(2)}). Raise it or turn off “Stop new turns over budget” in Settings → Account & usage.` : null;
+}
+const snapsOf = (x) => [x.baseSnapshot, ...x.transcript.map((t) => t.snapshot)].filter(Boolean);
+
 function previewProxyPort() {
   if (isLoopback(HOST) || !auth.enabled()) return null;
   return PREVIEW_PORT || PORT + 1;
