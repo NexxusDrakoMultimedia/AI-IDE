@@ -74,3 +74,32 @@ test('hostName normalizes ports and IPv6', () => {
   assert.strictEqual(hostName('fe80::1'), '[fe80::1]');
   assert.strictEqual(hostName('LocalHost:80'), 'localhost');
 });
+
+test('saved prompts: create, edit, list, delete', async () => {
+  assert.strictEqual((await post('/api/prompts', { name: '', text: 'x' })).status, 400);
+  const p = await (await post('/api/prompts', { name: 'Review', text: 'Review the diff' })).json();
+  assert.ok(p.id);
+  const e = await post('/api/prompts', { id: p.id, name: 'Review', text: 'Review it carefully' });
+  assert.strictEqual(e.status, 200);
+  assert.strictEqual((await post('/api/prompts', { id: 'gone', name: 'a', text: 'b' })).status, 404);
+  const list = await (await fetch(base + '/api/prompts')).json();
+  assert.deepStrictEqual(list.map((x) => x.text), ['Review it carefully']);
+  assert.strictEqual((await fetch(base + `/api/prompts/${p.id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' } })).status, 200);
+  assert.deepStrictEqual(await (await fetch(base + '/api/prompts')).json(), []);
+});
+
+test('chat export, schedules and the terminal switch', async () => {
+  const s = await (await post('/api/sessions', { title: 'Export "me"', cwd: os.tmpdir() })).json();
+  const md = await fetch(base + `/api/sessions/${s.id}/export.md`);
+  assert.strictEqual(md.status, 200);
+  assert.match(md.headers.get('content-disposition'), /^attachment; filename="chat-\d{4}-export-me\.md"$/);
+  assert.match(await md.text(), /# \d{4}: Export "me"/);
+  assert.strictEqual((await post(`/api/sessions/${s.id}/schedule`, { every: 'daily', time: '25:00', text: 'x' })).status, 400);
+  const sc = await (await post(`/api/sessions/${s.id}/schedule`, { every: 'daily', time: '08:30', text: 'ping' })).json();
+  assert.strictEqual(sc.schedule.time, '08:30');
+  assert.ok(sc.schedule.nextRun > Date.now());
+  assert.strictEqual((await fetch(base + `/api/sessions/${s.id}/term`)).status, 200);
+  await post('/api/settings', { terminal: false });
+  assert.strictEqual((await post(`/api/sessions/${s.id}/term`, { command: 'echo hi' })).status, 403);
+  await post('/api/settings', { terminal: null });
+});
