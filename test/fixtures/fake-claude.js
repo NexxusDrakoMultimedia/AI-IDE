@@ -21,7 +21,12 @@ if (process.argv.includes('--json-schema')) {
   process.stdin.on('end', () => {
     if (process.env.FAKE_ARGS_FILE) require('fs').appendFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(['json-schema', prompt.slice(0, 2000)]) + '\n');
     let data;
-    if (schema.properties && schema.properties.verdict) {
+    if (schema.properties && schema.properties.winner) {
+      // Best of N: score the attempts in the prompt; the one whose diff says WINME wins.
+      const parts = [...prompt.matchAll(/<attempt label="([A-D])">([\s\S]*?)<\/attempt>/g)];
+      const win = (parts.find((m) => /WINME/.test(m[2])) || parts[0] || [])[1] || 'none';
+      data = { attempts: parts.map((m) => ({ label: m[1], score: m[1] === win ? 9 : 4, strengths: `strong ${m[1]}`, weaknesses: `weak ${m[1]}` })), winner: win, summary: `${win} does what was asked.` };
+    } else if (schema.properties && schema.properties.verdict) {
       const file = (/^=== (\S+)/m.exec(prompt) || [])[1] || 'unknown';
       data = /BLOCKME/.test(prompt)
         ? { verdict: 'blocking', summary: 'It deletes the user table.', notes: [{ file, line: 1, severity: 'bug', title: 'Drops data', detail: 'BLOCKME removes everything.' }, { file, severity: 'nit', title: 'Naming', detail: 'Rename it.' }] }
@@ -120,6 +125,14 @@ function next() {
   if (/makeplan/.test(text)) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'pl' + turns, name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it' } }] } });
     out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'ExitPlanMode', input: { plan: '# Plan\n1. Do it', planFilePath: '/tmp/plan.md' }, tool_use_id: 'pl' + turns, permission_suggestions: [{ type: 'setMode', mode: (/makeplan:(\w+)/.exec(text) || [])[1] || 'acceptEdits', destination: 'session' }] } });
+    return;
+  }
+  // "askbash:CMD" asks to run a Bash command (approvals, rules from corrections).
+  const ab = /askbash:(.+)$/m.exec(text);
+  if (ab) {
+    const input = { command: ab[1].trim(), description: 'run it' };
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'ab' + turns, name: 'Bash', input }] } });
+    out({ type: 'control_request', request_id: 'req-' + turns, request: { subtype: 'can_use_tool', tool_name: 'Bash', input, tool_use_id: 'ab' + turns, permission_suggestions: [] } });
     return;
   }
   if (/plain/.test(text)) {

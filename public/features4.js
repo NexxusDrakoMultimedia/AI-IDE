@@ -340,9 +340,13 @@
     box.dataset.sig = sig;
     box.innerHTML = `<div class="fup-head"><b>⏱ Follow-ups</b><span class="muted">${list.length ? `${list.length} waiting` : ''}</span>${s.followupsPaused ? `<span class="fup-paused">Paused: ${esc(s.followupsPaused)}</span><button class="mini-btn" data-fup="resume">Resume</button>` : ''}<span class="spacer"></span>${list.length > 1 ? '<button class="mini-btn" data-fup="clear">Clear</button>' : ''}</div>
       ${list
-        .map((f, i) => `<div class="fup" data-fup-id="${esc(f.id)}"><span class="fup-n">${i + 1}</span><span class="fup-text" title="${esc(f.text)}">${esc(f.text.slice(0, 300))}</span>
-          <select data-fup-when title="When it goes"><option value="turn" ${f.when === 'turn' ? 'selected' : ''}>after this turn</option><option value="checks" ${f.when === 'checks' ? 'selected' : ''}>after checks pass</option></select>
-          <button class="icon-btn" data-fup="up" ${i ? '' : 'disabled'} title="Move up">↑</button><button class="icon-btn" data-fup="edit" title="Edit">✎</button><button class="icon-btn" data-fup="remove" title="Remove">✕</button></div>`)
+        .map((f, i) => {
+          const step = f.kind && f.kind !== 'message';
+          const label = step ? { review: '🔍 Second look at the changes', pr: '⇪ Open a draft pull request' }[f.kind] || f.kind : f.text.slice(0, 300);
+          return `<div class="fup${step ? ' fup-step' : ''}" data-fup-id="${esc(f.id)}"><span class="fup-n">${i + 1}</span>${f.playbook ? `<span class="fup-pb" title="From the playbook “${esc(f.playbook)}”">▶</span>` : ''}<span class="fup-text" title="${esc(step ? label : f.text)}">${esc(label)}</span>
+          <select data-fup-when title="When it goes"><option value="turn" ${f.when === 'turn' ? 'selected' : ''}>after this turn</option><option value="checks" ${f.when === 'checks' ? 'selected' : ''}>after checks pass</option><option value="you" ${f.when === 'you' ? 'selected' : ''}>when you resume</option></select>
+          <button class="icon-btn" data-fup="up" ${i ? '' : 'disabled'} title="Move up">↑</button>${step ? '' : '<button class="icon-btn" data-fup="edit" title="Edit">✎</button>'}<button class="icon-btn" data-fup="remove" title="Remove">✕</button></div>`;
+        })
         .join('')}`;
   }
   async function fupAct(s, body) {

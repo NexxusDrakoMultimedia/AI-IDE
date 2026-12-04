@@ -70,6 +70,7 @@
       if (S.group === 'ccfiles') html += '<div data-mount="ccfiles"></div>';
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
       if (S.group === 'server') html += dataActionsHtml();
+      if (S.group === 'alerts') html += '<div class="set-row" id="pushRow"></div>';
       if (S.group === 'alerts') html += `<div class="set-row"><div class="set-label"><label>Test</label><p>Send a sample alert to the address above, to check it arrives.</p></div><div class="set-control"><button class="set-btn" data-test-alert>Send a test alert</button></div></div>`;
     }
     // Keep focus, caret and anything typed but not yet saved across the rebuild.
@@ -78,6 +79,7 @@
       ? { key: a.dataset.key, type: a.type, value: a.value, radio: a.type === 'radio' ? a.value : null, start: a.selectionStart, end: a.selectionEnd }
       : null;
     $('setMain').innerHTML = html;
+    if ($('pushRow') && typeof renderPushRow === 'function') renderPushRow($('pushRow'));
     mountPanels();
     if (keep) {
       const el = keep.radio !== null

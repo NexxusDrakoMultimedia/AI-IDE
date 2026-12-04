@@ -498,7 +498,7 @@ async function api(req, res, url) {
     try {
       if (body.action === 'subscribe') return json(res, 200, { sub: webpush.add(body.subscription, body.label) });
       if (body.action === 'remove') return json(res, 200, { ok: webpush.remove(String(body.id || body.endpoint || '')) });
-      if (body.action === 'test') return json(res, 200, await webpush.sendAll({ title: 'Claude Code IDE', body: 'Notifications reach this device.', url: '/' }));
+      if (body.action === 'test') return json(res, 200, { sent: await webpush.sendAll({ title: 'Claude Code IDE', body: 'Notifications reach this device.', url: '/' }) });
     } catch (e) {
       return json(res, 400, { error: e.message });
     }

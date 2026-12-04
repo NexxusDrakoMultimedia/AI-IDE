@@ -97,6 +97,7 @@
         <button class="chip term-toggle" id="termToggle" title="Terminal (Ctrl+`)">❯_ Terminal</button>
       </div>
       <div class="cbar" id="cbar" hidden></div>
+      <div class="f5bar" id="f5bar" hidden></div>
       <div class="fups" id="fups" hidden></div>
       <div class="composer">
         <div class="composer-main">
@@ -134,6 +135,8 @@
         <span class="folder-menu" id="folderMenu" role="listbox" hidden></span></label>
       <label>Icon <input name="icon" value="💬" maxlength="4"></label>
       <label>First message <textarea name="text" rows="3" placeholder="What should Claude work on?"></textarea></label>
+      <div class="nc-row"><label>Start <select id="ncAfter"><option value="">Now</option></select></label><label id="ncAfterWhen" hidden>when it <select id="ncAfterWhenSel"><option value="merged">merges</option><option value="done">finishes its turn</option></select></label></div>
+      <label>Playbook <select id="ncPlaybook"><option value="">No playbook</option></select> <span class="hint">the first message becomes the playbook’s task</span></label>
       <label class="check"><input type="checkbox" name="worktree" id="newWorktree"> Work in its own git worktree <span class="hint">its own branch and checkout, merged back when you choose</span></label>
       <label class="check"><input type="checkbox" name="pinned"> Pin to the top</label>
       <label class="check"><input type="checkbox" name="unattended"> Unattended <span class="hint">the unattended permission mode and a stricter watchdog</span></label>
@@ -401,11 +404,75 @@
   </dialog>
 
   <div class="ctxmenu" id="ctxmenu" hidden></div>
+
+  <dialog id="shotDialog">
+    <div class="dlg-head"><h3>Screenshot the preview <span class="muted" id="shotPort"></span></h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">The IDE opens the page in a headless Chrome, Chromium or Edge on the server machine and attaches the picture, so Claude can see what it built.</p>
+    <div class="nc-row"><label>Page <input id="shotPath" value="/" placeholder="/"></label><label>Size <select id="shotSize"><option value="desktop">Desktop 1280×800</option><option value="laptop">Laptop 1440×900</option><option value="tablet">Tablet 834×1112</option><option value="phone">Phone 390×844</option></select></label></div>
+    <label>Note for Claude (optional) <textarea id="shotNote" rows="2" placeholder="The header overlaps the menu on this page."></textarea></label>
+    <label class="check"><input type="checkbox" id="shotAuto"> Take one after every turn that changes front-end files</label>
+    <label class="check"><input type="checkbox" id="shotAutoSend"> …and send it to Claude to check <span class="hint">otherwise it is only kept in the chat</span></label>
+    <p class="form-error" id="shotError"></p>
+    <menu><span class="spacer"></span><button type="button" id="shotKeep">Keep in the chat</button><button type="button" class="btn-primary" id="shotSend">Send to Claude</button></menu>
+  </dialog>
+
+  <dialog id="playbookDialog" class="wide">
+    <div class="dlg-head"><h3>Playbooks</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">A playbook is a saved series of steps for a task. Each step waits for its gate (the turn before it, passing checks, or you pressing Resume) in the chat’s follow-up queue.</p>
+    <div class="nc-row"><label>Playbook <select id="pbSel"></select></label><span class="spacer"></span><button type="button" class="wt-btn" id="pbEditBtn">Edit</button><button type="button" class="wt-btn" id="pbNew">New…</button><button type="button" class="wt-btn danger" id="pbDelete">Delete</button></div>
+    <div id="pbRun">
+      <ol class="pb-steps" id="pbSteps"></ol>
+      <label>Task <textarea id="pbTask" rows="3" placeholder="What should Claude do? Fills {task} in the steps."></textarea></label>
+      <label class="check"><input type="checkbox" id="pbWorktree" checked> A new chat gets its own worktree</label>
+      <menu><span class="spacer"></span><button type="button" id="pbNewChat">Run in a new chat</button><button type="button" class="btn-primary" id="pbHere">Run in this chat</button></menu>
+    </div>
+    <div id="pbEdit" hidden>
+      <label>Name <input id="pbName" maxlength="80"></label>
+      <div class="pb-edit" id="pbEditSteps"></div>
+      <menu><button type="button" id="pbAddStep">Add a step</button><span class="spacer"></span><button type="button" id="pbCancel">Cancel</button><button type="button" class="btn-primary" id="pbSave">Save</button></menu>
+    </div>
+    <p class="form-error" id="pbError"></p>
+  </dialog>
+
+  <dialog id="splitDialog">
+    <div class="dlg-head"><h3>Split this branch</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted"><code id="spBranch"></code></p>
+    <p class="muted">Claude rewrites the branch as focused commits, one per topic. The IDE saves the branch and every file first, checks afterwards that the files are exactly as before with nothing left over, and can undo it.</p>
+    <label class="check"><input type="radio" name="spMode" value="commits" checked> Topic commits on this branch</label>
+    <label class="check"><input type="radio" name="spMode" value="stack"> Stacked pull requests <span class="hint">a branch per commit, pushed, each a draft PR on the one before</span></label>
+    <label>Topics (optional) <textarea id="spTopics" rows="3" placeholder="One per line, in order. Empty: Claude chooses."></textarea></label>
+    <p class="form-error" id="spError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="spGo">Split</button></menu>
+  </dialog>
+
+  <dialog id="reportDialog" class="wide">
+    <div class="dlg-head"><h3>Results</h3><select id="rpDays"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option></select><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="rpBody"></div>
+  </dialog>
+
+  <dialog id="rulesDialog" class="wide">
+    <div class="dlg-head"><h3>Rules from corrections</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">What you keep doing by hand, as rules for Claude Code. Edit before saving; nothing changes until you press Save.</p>
+    <div id="ruBody"></div>
+  </dialog>
+
+  <dialog id="shareDialog">
+    <div class="dlg-head"><h3>Share this chat</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted">A read-only page with your messages, Claude’s replies and the steps, secrets masked. Anyone with the link can read it without logging in, until it expires or you revoke it. It cannot send or change anything.</p>
+    <div class="nc-row"><label>Works for <select id="shExpires"><option value="1h">1 hour</option><option value="24h" selected>24 hours</option><option value="7d">7 days</option></select></label><label>Label <input id="shLabel" placeholder="for Sam" maxlength="80"></label></div>
+    <label class="check"><input type="checkbox" id="shDiff"> Include the changes (the diff)</label>
+    <div id="shResult" hidden class="sh-result"><input id="shUrl" readonly><button type="button" class="wt-btn" id="shCopy">Copy</button></div>
+    <p class="form-error" id="shError"></p>
+    <div id="shList"></div>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Close</button><button type="button" class="btn-primary" id="shGo">Create link</button></menu>
+  </dialog>
+
   <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="features2.js"></script>
   <script src="features3.js"></script>
   <script src="features4.js"></script>
+  <script src="features5.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

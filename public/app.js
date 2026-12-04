@@ -273,6 +273,10 @@ async function worktreeAction(act) {
   renderChat();
 }
 
+// Extra fields for a new chat (features5: wait for another chat, run a playbook). Throws to refuse.
+function newChatExtras() {
+  return {};
+}
 function item(t, i) {
   switch (t.kind) {
     case 'user': {
@@ -1244,6 +1248,7 @@ function bind() {
     body.worktree = f.get('worktree') === 'on';
     body.unattended = f.get('unattended') === 'on';
     try {
+      Object.assign(body, newChatExtras(body));
       const s = await api('sessions', { body });
       ui.sessions.set(s.id, s);
       dlg.close();
