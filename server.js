@@ -47,6 +47,17 @@ const protect = require('./lib/protect');
 const issues = require('./lib/issues');
 const wrapup = require('./lib/wrapup');
 const handoff = require('./lib/handoff');
+const actions = require('./lib/actions');
+const webpush = require('./lib/webpush');
+const diffnotes = require('./lib/diffnotes');
+const shot = require('./lib/shot');
+const playbooks = require('./lib/playbooks');
+const waitfor = require('./lib/waitfor');
+const split = require('./lib/split');
+const judge = require('./lib/judge');
+const report = require('./lib/report');
+const rules = require('./lib/rules');
+const share = require('./lib/share');
 
 const config = require('./lib/config');
 const PORT = config.get('port');
@@ -96,7 +107,29 @@ schedule.start({ send: (id, text, opts) => runner.send(id, text, opts), isRunnin
 const changed = (s) => broadcast('session', s);
 setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
 checks.init({ send: (id, text) => runner.send(id, text), changed, done: (s) => followups.checksDone(s) });
-followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s) });
+followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s), step: playbookStep });
+// The steps a playbook runs itself: the second look (stops on blocking problems) and a draft
+// pull request (titled and described by the model, as the Pull request button does).
+async function playbookStep(s, kind) {
+  if (kind === 'review') {
+    const r = await review.run(s);
+    if (!r) return { ok: false, reason: 'The chat was removed' };
+    if (r.verdict === 'blocking') return { ok: false, reason: `The second look found blocking problems: ${P.short(r.summary || '', 200)} Fix them (Send to Claude in the review panel), then Resume.` };
+    return { ok: true, text: `Second look: ${r.verdict === 'looks-good' ? 'looks good' : 'some concerns'}. ${P.short(r.summary || '', 300)}` };
+  }
+  if (kind === 'pr') {
+    if (s.pr && s.pr.state === 'OPEN') return { ok: true, text: `This chat already has pull request #${s.pr.number}.` };
+    if (budgetRefusal()) return { ok: false, reason: budgetRefusal() };
+    const d = await prlib.draft(s);
+    if (d.cost) {
+      s.suggestCost = (s.suggestCost || 0) + d.cost;
+      spend.record({ session: s, kind: 'pr', usd: d.cost });
+    }
+    await prlib.create(s, { title: d.title, body: d.body, draft: true, base: d.base });
+    return { ok: true };
+  }
+  return { ok: false, reason: `Unknown step ${kind}` };
+}
 // A queue left from before a restart has no turn end or checks run left to send it: pause it
 // with the reason, so the panel offers Resume.
 for (const s of store.sessions()) {
@@ -115,6 +148,19 @@ async function startChat(s, text) {
   return runner.send(s.id, text);
 }
 batch.init({ start: startChat, changed });
+waitfor.init({
+  changed,
+  start: async (s, w) => {
+    if (budgetRefusal()) throw new Error(budgetRefusal());
+    if (w.worktree && !s.worktree) {
+      s.worktree = await worktree.create(s.cwd, s.number, s.title === 'New chat' ? w.text : s.title);
+      s.cwd = s.worktree.cwd;
+      store.save();
+      changed(s);
+    }
+    await startChat(s, w.text);
+  },
+});
 // After a turn: start the checks, then (once they are queued) the next follow-up.
 runner.onTurnEnd(async (s, info) => {
   try {
@@ -124,6 +170,37 @@ runner.onTurnEnd(async (s, info) => {
   }
 });
 runner.onTurnEnd((s) => batch.turnEnded(s));
+runner.onTurnEnd((s, info) => waitfor.turnEnded(s, info));
+// A split's turn ended: check the files are as they were, with nothing left over.
+runner.onTurnEnd(async (s) => {
+  if (!s.split || s.split.state !== 'running') return;
+  try {
+    const sp = await split.check(s);
+    if (sp && sp.state === 'changed') s.transcript.push({ kind: 'warning', title: 'The split changed the work', sub: `${sp.problem}. Undo puts the branch back as it was before the split.` });
+    else if (sp) s.transcript.push({ kind: 'note', text: `Split into ${sp.commits} commit${sp.commits === 1 ? '' : 's'}; the files are exactly as before.` });
+  } catch (e) {
+    s.split.state = 'changed';
+    s.split.problem = `Could not check the split: ${e.message}`;
+  }
+  store.save();
+  changed(s);
+});
+// Screenshot the preview after a turn that changed front-end files, when the chat asks for it.
+runner.onTurnEnd(async (s, info) => {
+  const auto = s.prefs && s.prefs.autoShot;
+  if (!auto || info.error || info.stopped || !auto.port) return;
+  try {
+    if (!(await shot.changedFrontEnd(s))) return;
+    const r = await shot.take({ port: auto.port, path: auto.path || '/', size: auto.size || 'desktop' });
+    s.transcript.push({ kind: 'shot', image: r.image, url: r.url, size: r.size, at: Date.now(), auto: true });
+    store.save();
+    changed(s);
+    if (auto.send && !runner.isRunning(s.id) && !followups.list(s).length) runner.send(s.id, shot.message(r, 'This is the preview after your last change.'), { images: [r.image] });
+  } catch (e) {
+    s.transcript.push({ kind: 'note', text: `Could not take the automatic screenshot: ${e.message}` });
+    changed(s);
+  }
+});
 prlib.start({ changed });
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
@@ -414,6 +491,63 @@ async function api(req, res, url) {
     } else if (!local && isHttps(req) && !proxyUrl) note = `The preview opens on port ${previewStarted} over plain HTTP. Behind an HTTPS proxy, forward a second address to that port and set IDE_PREVIEW_URL.`;
     return json(res, 200, { direct: !proxied, proxyPort: proxied && !proxyUrl ? previewStarted : null, proxyUrl, note });
   }
+  if (parts[0] === 'push') {
+    // Web Push: the phone app subscribes; alerts reach it even with the page closed.
+    if (method === 'GET') return json(res, 200, { publicKey: webpush.publicKey(), subs: webpush.list() });
+    const body = await readBody(req, 20_000);
+    try {
+      if (body.action === 'subscribe') return json(res, 200, { sub: webpush.add(body.subscription, body.label) });
+      if (body.action === 'remove') return json(res, 200, { ok: webpush.remove(String(body.id || body.endpoint || '')) });
+      if (body.action === 'test') return json(res, 200, await webpush.sendAll({ title: 'Claude Code IDE', body: 'Notifications reach this device.', url: '/' }));
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+    return json(res, 400, { error: 'Unknown action' });
+  }
+  if (parts[0] === 'playbooks') {
+    if (method === 'GET') return json(res, 200, { playbooks: playbooks.all() });
+    try {
+      if (method === 'POST' && !parts[1]) return json(res, 200, { playbook: playbooks.save(await readBody(req, 200_000)) });
+      if (method === 'DELETE' && parts[1]) return playbooks.remove(parts[1]), json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, e.status || 400, { error: e.message });
+    }
+    return json(res, 404, { error: 'Not found' });
+  }
+  if (method === 'GET' && parts[0] === 'report') return json(res, 200, report.compute(Number(url.searchParams.get('days')) || 30));
+  if (parts[0] === 'rules') {
+    if (method === 'GET') return json(res, 200, { suggestions: await rules.suggest() });
+    const body = await readBody(req, 20_000);
+    try {
+      if (body.action === 'dismiss') return rules.dismiss(body.key), json(res, 200, { ok: true });
+      if (body.action === 'apply') {
+        // The repository comes from a chat, never from a path the page sends.
+        let top = null;
+        if (body.scope !== 'user') {
+          const s = store.get(String(body.sid || ''));
+          if (!s) return json(res, 404, { error: 'That chat no longer exists' });
+          top = await rules.topOf(s);
+          if (!top) return json(res, 400, { error: 'That chat is not in a git repository; save it for every project instead' });
+        }
+        const r = rules.apply({ kind: body.kind, rule: body.rule, line: body.line, scope: body.scope, top });
+        if (r.saved && body.key) rules.dismiss(body.key);
+        return json(res, 200, r);
+      }
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+    return json(res, 400, { error: 'Unknown action' });
+  }
+  if (parts[0] === 'shares') {
+    if (method === 'GET') return json(res, 200, { shares: share.list().map((x) => ({ ...x, chat: (store.get(x.sid) || {}).number || null, title: (store.get(x.sid) || {}).title || '' })) });
+    const body = await readBody(req, 5000);
+    try {
+      if (body.action === 'revoke') return share.revoke(String(body.id || '')), json(res, 200, { ok: true });
+    } catch (e) {
+      return json(res, e.status || 400, { error: e.message });
+    }
+    return json(res, 400, { error: 'Unknown action' });
+  }
   if (parts[0] === 'claude-config') {
     // JSON escaping can double the text (and \u escapes more), so allow well over the CLAUDE.md limit.
     const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, claudeconfig.MAX_CLAUDE_MD * 6 + 100_000);
@@ -451,7 +585,10 @@ async function api(req, res, url) {
     const text = String(body.text || '').trim();
     const models = [...new Set((Array.isArray(body.models) ? body.models : []).map((m) => String(m || '').trim()).filter(Boolean))];
     if (!text) return json(res, 400, { error: 'Write the message to compare' });
-    if (models.length < 2 || models.length > 4) return json(res, 400, { error: 'Choose two to four models' });
+    // Best of N: each model can get several tries (the same model more than once).
+    const tries = Math.max(1, Math.min(4, Math.floor(Number(body.tries)) || 1));
+    const runs = models.flatMap((m) => Array.from({ length: tries }, (_, i) => ({ model: m, try: tries > 1 ? i + 1 : null })));
+    if (!models.length || runs.length < 2 || runs.length > 4) return json(res, 400, { error: tries > 1 ? 'Models times tries must come to two to four chats' : 'Choose two to four models, or one model with several tries' });
     if (models.some((m) => !/^[\w.\-\[\]]{1,80}$/.test(m))) return json(res, 400, { error: 'That does not look like a model name' });
     const cwd = body.cwd || config.get('defaultCwd') || process.cwd();
     if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
@@ -467,13 +604,14 @@ async function api(req, res, url) {
     const title = P.short(String(body.title || '').trim() || text, 50);
     const made = [];
     try {
-      for (const model of models) {
-        const s = store.create({ title: `${title} · ${model.replace(/^claude-/, '')}`, cwd, icon: '⚖' });
+      for (const { model, try: n } of runs) {
+        const name = `${model.replace(/^claude-/, '')}${n ? ` #${n}` : ''}`;
+        const s = store.create({ title: `${title} · ${name}`, cwd, icon: '⚖' });
         made.push(s);
-        s.worktree = await worktree.create(cwd, s.number, `${title}-${model}`);
+        s.worktree = await worktree.create(cwd, s.number, `${title}-${model}${n ? `-${n}` : ''}`);
         s.cwd = s.worktree.cwd;
         s.prefs = { model, ...persona };
-        s.compare = { group, model, text: P.short(text, 300), at: Date.now() };
+        s.compare = { group, model, try: n, text: P.short(text, 300), at: Date.now() };
         store.save();
       }
     } catch (e) {
@@ -493,6 +631,19 @@ async function api(req, res, url) {
       }
     }
     return json(res, 201, { group, ids: made.map((s) => s.id) });
+  }
+  if (method === 'POST' && parts[0] === 'compare' && parts[1] && parts[2] === 'judge') {
+    if (budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
+    const group = parts[1];
+    try {
+      judge.check(group);
+    } catch (e) {
+      return json(res, 409, { error: e.message });
+    }
+    // The judge takes a minute or more: answer now; the compare dialog asks again until it is done.
+    const tell = () => broadcast('judge', { group, judge: judge.get(group) });
+    judge.run(group).then(tell, tell);
+    return json(res, 202, { judge: judge.get(group) });
   }
   if (method === 'GET' && parts[0] === 'compare' && parts[1]) {
     // Per chat: files and lines changed in its worktree since it started.
@@ -517,7 +668,7 @@ async function api(req, res, url) {
       }
       out.push({ id: s.id, stat, snapshots: !!s.baseSnapshot });
     }
-    return json(res, 200, { chats: out });
+    return json(res, 200, { chats: out, judge: judge.get(parts[1]) });
   }
   if (method === 'GET' && parts[0] === 'spend' && parts[1] === 'today') {
     const budget = config.get('dailyBudgetUsd') || 0;
@@ -725,9 +876,33 @@ async function api(req, res, url) {
     const body = await readBody(req);
     if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `Folder not found: ${body.cwd}` });
     if (body.text && !body.demo && budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
-    const { worktree: wantWorktree, unattended, ...fields } = body;
+    const { worktree: wantWorktree, unattended, after, playbook, ...fields } = body;
+    if (after && playbook) return json(res, 400, { error: 'A chat that waits for another cannot run a playbook yet: start one of them' });
+    if (after && !String(body.text || '').trim()) return json(res, 400, { error: 'Write the first message the chat sends when it starts' });
+    let book = null;
+    if (playbook) {
+      try {
+        book = playbooks.get(String(playbook.id || ''));
+        playbooks.expand(book, playbook.task);
+      } catch (e) {
+        return json(res, e.status || 400, { error: e.message });
+      }
+      if (budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
+    }
     const s = store.create(fields);
     if (unattended) s.unattended = true;
+    if (after) {
+      // Waits for another chat; its worktree is made when it starts, so it has that chat's change.
+      try {
+        waitfor.set(s, { id: after.id, when: after.when, text: body.text, worktree: !!wantWorktree });
+      } catch (e) {
+        terminal.close(s.id);
+        store.remove(s.id);
+        return json(res, 400, { error: e.message });
+      }
+      broadcast('session', s);
+      return json(res, 201, s);
+    }
     if (wantWorktree) {
       try {
         s.worktree = await worktree.create(s.cwd, s.number, s.title === 'New chat' ? body.text || 'chat' : s.title);
@@ -740,7 +915,17 @@ async function api(req, res, url) {
       }
     }
     broadcast('session', s);
-    if (body.text) {
+    if (book) {
+      try {
+        const first = playbooks.queue(s, book, playbook.task, { send: false });
+        broadcast('session', s);
+        await startChat(s, first);
+      } catch (e) {
+        s.transcript.push({ kind: 'warning', title: 'Could not start the playbook', sub: e.message });
+        store.save();
+        broadcast('session', s);
+      }
+    } else if (body.text) {
       try {
         await startChat(s, body.text);
       } catch (e) {
@@ -814,7 +999,7 @@ async function api(req, res, url) {
       broadcast('session', s);
       return json(res, 200, s);
     }
-    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch', 'followups', 'review', 'handoff'].includes(action)) {
+    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch', 'followups', 'review', 'handoff', 'diffnotes', 'shot', 'waitfor', 'split', 'share', 'playbook'].includes(action)) {
       const body = await readBody(req, 200_000);
       try {
         const r = await sessionAction(s, action, body);
@@ -906,6 +1091,10 @@ async function api(req, res, url) {
       suggest.stop(s.id);
       terminal.close(s.id);
       store.remove(s.id);
+      waitfor.removed(s.id);
+      try {
+        share.removed(s.id);
+      } catch {}
       broadcast('removed', { id: s.id });
       return json(res, 200, { ok: true });
     }
@@ -913,6 +1102,7 @@ async function api(req, res, url) {
       const body = await readBody(req, action === 'message' ? 45e6 : 1e6);
       try {
         if (action === 'message') {
+          if (s.waitFor) return json(res, 409, { error: `This chat is waiting for chat ${String(s.waitFor.number).padStart(4, '0')}. Start it now, or cancel the wait first.` });
           const text = String(body.text || '').trim();
           const hasImages = Array.isArray(body.images) && body.images.length > 0;
           if (!text && !hasImages) return json(res, 400, { error: 'Empty message' });
@@ -999,7 +1189,17 @@ function serveStatic(req, res, url) {
 }
 
 // Pages a logged-out browser may load: the login page and what it needs.
-const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/api/login', '/api/auth']);
+const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/sw.js', '/share.css', '/share.js', '/api/login', '/api/auth']);
+// Approve or deny from a phone notification: the one-time link is the permission.
+const answerFromLink = (sid, aid, decision) => {
+  runner.answer(sid, aid, decision, decision === 'deny' ? 'Denied from a notification.' : undefined);
+  const s = store.get(sid);
+  if (s) {
+    s.transcript.push({ kind: 'note', text: `${decision === 'allow' ? 'Allowed' : 'Denied'} from a notification.` });
+    store.save();
+    broadcast('session', s);
+  }
+};
 
 const server = http.createServer((req, res) => {
   let url;
@@ -1007,6 +1207,21 @@ const server = http.createServer((req, res) => {
     url = new URL(req.url, 'http://localhost');
   } catch {
     return json(res, 400, { error: 'Bad URL' });
+  }
+  // Links that carry their own one-time or expiring token, for people without a login.
+  if (url.pathname.startsWith('/act/')) {
+    try {
+      if (actions.handle(req, res, url, answerFromLink)) return;
+    } catch (e) {
+      return json(res, 500, { error: e.message });
+    }
+    return json(res, 404, { error: 'Not found' });
+  }
+  if (url.pathname.startsWith('/share/')) {
+    share.handle(req, res, url, { readPublic: platform.readPublic, changesOf: review.changesOf }).catch((e) => {
+      if (!res.headersSent) json(res, 500, { error: e.message });
+    });
+    return;
   }
   let allowed = true;
   try {
@@ -1360,6 +1575,7 @@ async function worktreeAction(s, body) {
     }
     const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
     s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
+    setImmediate(() => waitfor.merged(s));
   } else if (body.action === 'remove') {
     // The chats in this worktree can no longer rewind; give their snapshot refs back first.
     const keep = new Set(store.sessions().filter((o) => !peers.includes(o)).flatMap((o) => snapsOf(o).map((n) => n.commit)));
@@ -1465,6 +1681,109 @@ async function sessionAction(s, action, body) {
     }
     runner.send(to.id, text);
     return { sent: true, to: to.id };
+  }
+  if (action === 'diffnotes') {
+    if (a === 'add') return { note: diffnotes.add(s, body) };
+    if (a === 'edit') return { note: diffnotes.edit(s, String(body.id || ''), body.text) };
+    if (a === 'remove') return diffnotes.remove(s, String(body.id || '')), { ok: true };
+    if (a === 'clear') return (s.diffNotes = []), { ok: true };
+    if (a === 'send' || a === 'queue') {
+      const text = diffnotes.message(s);
+      if (!text) throw new Error('There are no comments to send');
+      if (a === 'queue' || runner.isRunning(s.id)) {
+        followups.add(s, text, 'turn');
+        s.diffNotes = [];
+        return { queued: true };
+      }
+      runner.send(s.id, text);
+      s.diffNotes = [];
+      return { sent: true };
+    }
+    throw new Error('Unknown comment action');
+  }
+  if (action === 'shot') {
+    if (a === 'auto') {
+      s.prefs ||= {};
+      if (!body.on) delete s.prefs.autoShot;
+      else {
+        const port = Number(body.port);
+        const p = String(body.path || '/').trim() || '/';
+        shot.urlFor(port, p); // throws on a bad port or path
+        s.prefs.autoShot = { port, path: p, size: shot.SIZES[body.size] ? body.size : 'desktop', send: !!body.send };
+      }
+      return { autoShot: s.prefs.autoShot || null };
+    }
+    if (a !== 'take') throw new Error('Unknown screenshot action');
+    const r = await shot.take({ port: Number(body.port), path: body.path, size: body.size });
+    const send = !!body.send;
+    if (send && runner.isRunning(s.id)) {
+      // Claude is working: keep it in the chat; it is in the message box for later.
+      s.transcript.push({ kind: 'shot', image: r.image, url: r.url, size: r.size, at: Date.now() });
+      return { shot: r, kept: true };
+    }
+    if (send) {
+      runner.send(s.id, shot.message(r, String(body.note || '').trim()), { images: [r.image] });
+      return { shot: r, sent: true };
+    }
+    s.transcript.push({ kind: 'shot', image: r.image, url: r.url, size: r.size, at: Date.now() });
+    return { shot: r };
+  }
+  if (action === 'waitfor') {
+    if (a === 'start') {
+      if (!s.waitFor) throw new Error('This chat is not waiting for another');
+      if (budgetRefusal()) throw new Error(budgetRefusal());
+      await waitfor.start(s, 'You started this chat without waiting.');
+      if (s.waitFor && s.waitFor.error) throw new Error(s.waitFor.error);
+      return { ok: true };
+    }
+    if (a === 'cancel') return { text: waitfor.cancel(s) || '' };
+    throw new Error('Unknown wait action');
+  }
+  if (action === 'split') {
+    if (a === 'start') {
+      busy();
+      if (s.waitFor) throw new Error('This chat has not started yet');
+      const mode = split.MODES.includes(body.mode) ? body.mode : 'commits';
+      const topics = String(body.topics || '').slice(0, 4000);
+      const { base, snap } = await split.prepare(s);
+      s.split = { state: 'running', mode, base, snap, at: Date.now() };
+      store.save();
+      runner.send(s.id, split.message(s, { mode, base, topics }));
+      return { split: s.split };
+    }
+    if (a === 'undo') {
+      busy();
+      const sp = await split.undo(s);
+      s.transcript.push({ kind: 'note', text: 'Undid the split: the branch and the files are as they were before it.' });
+      return { split: sp };
+    }
+    if (a === 'dismiss') {
+      delete s.split;
+      return { ok: true };
+    }
+    throw new Error('Unknown split action');
+  }
+  if (action === 'share') {
+    if (a === 'create') return { share: share.create(s, { expires: body.expires, includeDiff: !!body.includeDiff, label: body.label }) };
+    if (a === 'list') return { shares: share.list(s.id) };
+    if (a === 'revoke') {
+      const mine = share.list(s.id).some((x) => x.id === String(body.id || ''));
+      if (!mine) throw Object.assign(new Error('That link no longer exists'), { status: 404 });
+      share.revoke(String(body.id));
+      return { ok: true };
+    }
+    throw new Error('Unknown share action');
+  }
+  if (action === 'playbook') {
+    if (a !== 'run') throw new Error('Unknown playbook action');
+    if (s.waitFor) throw new Error('This chat has not started yet');
+    if (budgetRefusal()) throw new Error(budgetRefusal());
+    const book = playbooks.get(String(body.id || ''));
+    // A working chat (or one with a queue) gets every step queued; an idle one starts now.
+    const idle = !runner.isRunning(s.id) && !followups.list(s).length;
+    const first = playbooks.queue(s, book, body.task, { send: !idle });
+    if (idle) runner.send(s.id, first);
+    return { queued: !idle, steps: book.steps.length };
   }
   if (action === 'batch') {
     if (a === 'start') return batch.startNow(s), { ok: true };
