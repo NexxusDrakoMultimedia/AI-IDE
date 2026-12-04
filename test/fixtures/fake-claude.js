@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 // Stands in for `claude -p --input-format stream-json ...` in tests. Echoes each user message
-// (as --replay-user-messages does). A message containing "plain" gets a streamed reply with no
+// when it starts on it (as --replay-user-messages does). A message containing "plain" gets a streamed reply with no
 // tools; any other asks permission for a Write, then reports what it was told and how many
 // images it saw. FAKE_USAGE=1 also emits a rate_limit_event.
 const readline = require('readline');
@@ -14,10 +14,11 @@ const textOf = (c) => (typeof c === 'string' ? c : c.filter((b) => b.type === 't
 const queue = [];
 // --fork-session makes the CLI start a new session id, as the real one does.
 const SID = process.argv.includes('--fork-session') ? 'fake-fork-session' : 'fake-session';
+const AT = process.argv.includes('--resume-session-at') ? process.argv[process.argv.indexOf('--resume-session-at') + 1] : null;
 let busy = false;
 function result(text) {
   cost += 0.001;
-  out({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  out({ type: 'assistant', uuid: `msg-${SID}-${turns}`, message: { content: [{ type: 'text', text }] } });
   out({ type: 'result', subtype: 'success', result: text, session_id: SID, total_cost_usd: cost });
   busy = false;
   next();
@@ -26,6 +27,8 @@ function next() {
   if (busy || !queue.length) return;
   busy = true;
   const m = queue.shift();
+  // Like the real CLI, a queued message is echoed when work on it starts.
+  out({ type: 'user', isReplay: true, message: m.message });
   const c = m.message.content;
   turns++;
   images = Array.isArray(c) ? c.filter((b) => b.type === 'image').length : 0;
@@ -33,7 +36,7 @@ function next() {
   if (process.env.FAKE_USAGE) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1900000000 } });
   const text = textOf(c);
   if (/plain/.test(text)) {
-    const reply = `echo: ${text}`;
+    const reply = `echo: ${text}${AT ? ` (forked at ${AT})` : ''}`;
     out({ type: 'stream_event', event: { type: 'message_start' } });
     out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
     for (const part of [reply.slice(0, 4), reply.slice(4)]) out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: part } } });
@@ -46,7 +49,6 @@ function next() {
 rl.on('line', (line) => {
   const m = JSON.parse(line);
   if (m.type === 'user') {
-    out({ type: 'user', isReplay: true, message: m.message });
     queue.push(m);
     next();
   } else if (m.type === 'control_response') {

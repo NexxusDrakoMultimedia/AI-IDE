@@ -132,13 +132,16 @@ async function openFile(p) {
   $('fileBody').innerHTML = '';
   if (!$('fileDialog').open) $('fileDialog').showModal();
   let f;
+  const req = (ui.fileReq = (ui.fileReq || 0) + 1);
   try {
     f = await api(`sessions/${s.id}/file?path=${encodeURIComponent(p)}`);
   } catch (e) {
+    if (req !== ui.fileReq || !$('fileDialog').open) return;
     $('fileMeta').textContent = '';
     $('fileBody').innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
     return;
   }
+  if (req !== ui.fileReq || !$('fileDialog').open) return; // a later file was opened meanwhile
   ui.viewing = f.rel || p;
   $('fileTitle').textContent = f.rel || p;
   const added = new Set(f.changes.added);
@@ -184,7 +187,7 @@ function usePrompt(p) {
   $('input').focus();
 }
 function openPrompts(draft) {
-  ui.editingPrompt = draft ? { id: null, name: '', text: draft.text || '' } : null;
+  ui.editingPrompt = draft ? { id: null, name: '', text: draft.text || '', fresh: true } : null;
   renderPrompts();
   $('promptsDialog').showModal();
   if (draft) $('promptName').focus();
@@ -192,16 +195,19 @@ function openPrompts(draft) {
 function renderPrompts() {
   const list = ui.prompts || [];
   const ed = ui.editingPrompt;
+  const wasEditing = !$('promptForm').hidden;
   $('promptsList').innerHTML = list.length
     ? list.map((p) => `<div class="prompt-row"><div class="grow"><b>${esc(p.name)}</b><div class="muted">${esc(p.text.slice(0, 140))}</div></div>
         <button data-prompt-use="${p.id}" ${ui.active ? '' : 'disabled'}>Use</button><button data-prompt-edit="${p.id}">Edit</button><button data-prompt-del="${p.id}" title="Delete">✕</button></div>`).join('')
     : '<p class="muted">No saved prompts yet. Save text you send often, then insert it with <code>/</code> in the message box or from ⌘K.</p>';
   $('promptForm').hidden = !ed;
   $('promptAdd').hidden = !!ed;
-  if (ed) {
+  // Fill the form only when editing starts, so a list refresh keeps what is being typed.
+  if (ed && (!wasEditing || ed.fresh)) {
     $('promptName').value = ed.name;
     $('promptText').value = ed.text;
     $('promptError').textContent = '';
+    delete ed.fresh;
   }
 }
 async function savePrompt() {
@@ -225,7 +231,14 @@ function renderSlash() {
   const q = m[1].toLowerCase();
   const prompts = (ui.prompts || []).map((p) => ({ kind: 'prompt', key: slug(p.name), label: p.name, hint: p.text.slice(0, 70), p }));
   const cmds = ((s.capabilities && s.capabilities.commands) || ['compact', 'review', 'init']).map((c) => ({ kind: 'cmd', key: c, label: '/' + c, hint: 'Claude Code command' }));
-  slash.items = [...prompts, ...cmds].filter((x) => x.key.includes(q) || x.label.toLowerCase().includes(q)).slice(0, 12);
+  // Exact matches first, then prefixes, then anything containing the text.
+  const rank = (x) => (x.key.toLowerCase() === q ? 0 : x.key.toLowerCase().startsWith(q) ? 1 : 2);
+  slash.items = [...prompts, ...cmds]
+    .filter((x) => x.key.toLowerCase().includes(q) || x.label.toLowerCase().includes(q))
+    .map((x, i) => [x, i])
+    .sort((a, b) => rank(a[0]) - rank(b[0]) || (rank(a[0]) === 0 ? (a[0].kind === 'cmd' ? -1 : 1) : 0) || a[1] - b[1])
+    .map(([x]) => x)
+    .slice(0, 12);
   if (!slash.items.length) return hideSlash();
   slash.sel = Math.min(slash.sel, slash.items.length - 1);
   slash.open = true;
@@ -257,6 +270,9 @@ function slashKey(e) {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     slash.sel = (slash.sel + (e.key === 'ArrowDown' ? 1 : -1) + slash.items.length) % slash.items.length;
     renderSlash();
+  } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && slash.items.some((x) => x.kind === 'cmd' && x.label === $('input').value.trim())) {
+    hideSlash(); // a fully typed command: let Return send it
+    return false;
   } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && !e.isComposing)) {
     pickSlash(slash.sel);
   } else if (e.key === 'Escape') {
@@ -296,13 +312,19 @@ async function loadTerm() {
     return;
   }
   const st = termState(id);
-  if (!st.loaded) {
+  if (!st.loaded && !st.loading) {
+    st.loading = true;
+    st.pending = [];
     try {
       const r = await api(`sessions/${id}/term`);
       Object.assign(st, { out: r.buffer, cwd: r.cwd, running: r.running, loaded: true });
+      // Events that arrived while loading and are newer than the snapshot.
+      for (const ev of st.pending) if (ev.seq > r.seq) applyTerm(st, ev);
     } catch (e) {
       st.out = e.message + '\n';
     }
+    st.loading = false;
+    st.pending = null;
   }
   if (id === ui.active) renderTerm();
 }
@@ -319,12 +341,21 @@ function renderTerm() {
 }
 function termEvent(ev) {
   const st = termState(ev.id);
+  if (st.loading) return st.pending.push(ev);
   if (!st.loaded) return;
+  applyTerm(st, ev);
+  if (ev.id === ui.active) renderTerm();
+}
+// After the event stream reconnects, output may have been missed: reload on next view.
+function termReconnected() {
+  for (const st of term.state.values()) if (!st.loading) st.loaded = false;
+  if (term.open) loadTerm();
+}
+function applyTerm(st, ev) {
   if (ev.reset) st.out = '';
   if (ev.chunk) st.out = (st.out + ev.chunk).slice(-200_000);
   if (ev.cwd) st.cwd = ev.cwd;
   if (ev.running !== undefined) st.running = ev.running;
-  if (ev.id === ui.active) renderTerm();
 }
 async function termRun() {
   const id = ui.active;
@@ -345,7 +376,7 @@ function termKey(e) {
   if (e.key === 'Enter') {
     e.preventDefault();
     termRun();
-  } else if (e.ctrlKey && e.key.toLowerCase() === 'c' && !window.getSelection().toString()) {
+  } else if (e.ctrlKey && e.key.toLowerCase() === 'c' && e.target.selectionStart === e.target.selectionEnd && !window.getSelection().toString()) {
     e.preventDefault();
     if (id && termState(id).running) api(`sessions/${id}/term`, { body: { signal: 'INT' } }).catch((x) => toast(x.message));
     else $('termInput').value = '';
@@ -420,14 +451,14 @@ function bindFeatures() {
       $('promptsDialog').close();
       usePrompt(p);
     } else if (b.dataset.promptEdit) {
-      ui.editingPrompt = { ...p };
+      ui.editingPrompt = { ...p, fresh: true };
       renderPrompts();
     } else if (confirm(`Delete the saved prompt “${p.name}”?`)) {
       await api(`prompts/${p.id}`, { method: 'DELETE' }).catch((x) => toast(x.message));
     }
   });
   $('promptAdd').onclick = () => {
-    ui.editingPrompt = { id: null, name: '', text: '' };
+    ui.editingPrompt = { id: null, name: '', text: '', fresh: true };
     renderPrompts();
     $('promptName').focus();
   };

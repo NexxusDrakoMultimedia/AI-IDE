@@ -267,6 +267,7 @@ async function api(req, res, url) {
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
+      if (!config.get('terminal')) terminal.closeAll(); // turning it off stops running commands
       if (passwordChange) {
         // Everyone logs in again with the new password; this browser stays logged in.
         auth.logoutAll();
@@ -442,12 +443,13 @@ async function api(req, res, url) {
     if (!s) return json(res, 404, { error: 'No such session' });
     const action = parts[2];
     if (action === 'term') {
+      const body = method === 'POST' ? await readBody(req, 100_000) : {};
+      // Stopping a command is always allowed, even with the terminal turned off.
+      if (method === 'POST' && body.signal) return json(res, 200, { ok: terminal.signal(s, body.signal === 'KILL' ? 'SIGKILL' : 'SIGINT') });
       if (!config.get('terminal')) return json(res, 403, { error: 'The terminal is turned off in Settings → Workspace' });
       if (method === 'GET') return json(res, 200, terminal.state(s));
       if (method === 'POST') {
-        const body = await readBody(req, 100_000);
         try {
-          if (body.signal) return json(res, 200, { ok: terminal.signal(s, body.signal === 'KILL' ? 'SIGKILL' : 'SIGINT') });
           if (body.clear) {
             terminal.clear(s);
             return json(res, 200, { ok: true });
@@ -483,21 +485,26 @@ async function api(req, res, url) {
     }
     if (action === 'worktree') {
       if (!s.worktree) return json(res, 400, { error: 'This chat has no worktree' });
-      if (s.worktree.shared && method === 'POST') return json(res, 409, { error: `This fork shares the worktree of chat ${s.forkOf ? String(s.forkOf.number).padStart(4, '0') : 'it came from'}. Merge or remove it from that chat.` });
       if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)) });
       if (method !== 'POST') return json(res, 405, { error: 'Use GET or POST' });
       const body = await readBody(req);
-      if (runner.isRunning(s.id)) return json(res, 409, { error: 'Claude is working in this chat. Wait for the turn to end.' });
+      // Forks share their original's worktree: every chat using it is affected.
+      const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
+      const busy = peers.find((o) => runner.isRunning(o.id));
+      if (busy) return json(res, 409, { error: busy.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(busy.number).padStart(4, '0')}, which shares this worktree. Wait for its turn to end.` });
       try {
         if (body.action === 'merge') {
           const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
           s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
         } else if (body.action === 'remove') {
           const r = await worktree.remove(s.worktree, { force: !!body.force });
-          s.worktree.removed = true;
-          s.status = 'closed';
-          s.closedAt = Date.now();
-          s.transcript.push({ kind: 'note', text: `Removed the worktree${r.branchDeleted ? ` and its merged branch ${s.worktree.branch}` : `; the branch ${s.worktree.branch} is kept`}. This chat is closed.` });
+          for (const o of peers) {
+            o.worktree.removed = true;
+            o.status = 'closed';
+            o.closedAt = Date.now();
+            o.transcript.push({ kind: 'note', text: `${o.id === s.id ? 'Removed the worktree' : `Chat ${String(s.number).padStart(4, '0')} removed the worktree this chat shared`}${r.branchDeleted ? ` and its merged branch ${s.worktree.branch}` : `; the branch ${s.worktree.branch} is kept`}. This chat is closed.` });
+            if (o.id !== s.id) broadcast('session', o);
+          }
         } else return json(res, 400, { error: 'Unknown action' });
       } catch (e) {
         return json(res, 409, { error: e.message });
@@ -560,7 +567,8 @@ async function api(req, res, url) {
           broadcast('session', s);
         } else return json(res, 404, { error: 'Unknown action' });
       } catch (e) {
-        return json(res, 409, { error: e.message });
+        // BUSY: a turn is wrapping up and cannot take the message; the browser queues it.
+        return json(res, 409, { error: e.message, code: e.code || null });
       }
       return json(res, 200, s);
     }

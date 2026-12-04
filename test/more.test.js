@@ -72,6 +72,9 @@ test('fork copies the transcript and resumes with --fork-session once', async ()
   assert.strictEqual(f.transcript.filter((t) => t.kind === 'assistant').length, 2);
   assert.strictEqual(f.claudeSessionId, src.claudeSessionId);
   assert.ok(f.forkPending);
+  const forkAt = f.forkAt;
+  assert.strictEqual(forkAt, src.lastMessageUuid, 'branches where the original is now');
+  assert.ok(forkAt);
   f.transcript[0].text = 'changed';
   assert.notStrictEqual(src.transcript[0].text, 'changed', 'deep copy');
   runner.send(f.id, 'plain in the fork');
@@ -79,7 +82,8 @@ test('fork copies the transcript and resumes with --fork-session once', async ()
   assert.ok(!f.forkPending, 'cleared once the CLI starts the new session');
   assert.strictEqual(f.claudeSessionId, 'fake-fork-session');
   assert.strictEqual(src.claudeSessionId, 'fake-session', 'the original keeps its own conversation');
-  assert.strictEqual(f.transcript.filter((t) => t.kind === 'assistant').pop().text, 'echo: plain in the fork');
+  assert.strictEqual(f.forkAt, undefined, 'used once');
+  assert.strictEqual(f.transcript.filter((t) => t.kind === 'assistant').pop().text, `echo: plain in the fork (forked at ${forkAt})`);
 });
 
 test('file viewer reads files inside the chat only and marks changed lines', async () => {
@@ -176,6 +180,98 @@ test('Markdown export', () => {
   assert.match(md, /````diff\n\+ x\n````|```diff\n\+ x\n```/);
   assert.match(md, /Claude asked to run npm test: denied/);
   assert.ok(!/<details>/.test(toMarkdown(s, { steps: false })) && !/a\.js/.test(toMarkdown(s, { steps: false })));
+});
+
+test('a queued message that needs approval can still be answered; errors and live text do not leak between turns', async () => {
+  process.env.FAKE_DELAY = '300';
+  const dir = path.join(tmp, 'steer2');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  runner.send(s.id, 'plain one');
+  await until(() => s.transcript.some((t) => t.live));
+  runner.send(s.id, 'write it');
+  const card = await until(() => s.transcript.find((t) => t.kind === 'approval' && t.state === 'pending'));
+  runner.answer(s.id, card.id, 'allow');
+  await until(() => s.status !== 'working');
+  assert.match(s.transcript.filter((t) => t.kind === 'assistant').pop().text, /^decision=allow/);
+  assert.ok(!s.transcript.some((t) => t.kind === 'warning'));
+  delete process.env.FAKE_DELAY;
+
+  // A blank streamed block is dropped, not left live or matched to the next block.
+  const proc = { live: [] };
+  const t = store.create({ cwd: dir });
+  runner.handleEvent(t, { type: 'stream_event' }, () => {}, () => {}, proc);
+  const a = { kind: 'assistant', text: '\n\n', live: true };
+  const b = { kind: 'assistant', text: 'Do', live: true };
+  t.transcript.push(a, b);
+  proc.live.push(a, b);
+  runner.handleEvent(t, { type: 'assistant', message: { content: [{ type: 'text', text: '\n\n' }, { type: 'text', text: 'Done' }] } }, () => {}, () => {}, proc);
+  const replies = t.transcript.filter((x) => x.kind === 'assistant');
+  assert.deepStrictEqual(replies.map((x) => [x.text, !!x.live]), [['Done', false]]);
+});
+
+test('stopping mid-stream leaves no live cursor', async () => {
+  process.env.FAKE_DELAY = '2000';
+  const dir = path.join(tmp, 'stopstream');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  runner.send(s.id, 'plain long');
+  await until(() => s.transcript.some((t) => t.live));
+  runner.stop(s.id);
+  await until(() => s.status !== 'working');
+  assert.ok(!s.transcript.some((t) => t.live));
+  delete process.env.FAKE_DELAY;
+});
+
+test('a chat whose folder is gone refuses messages instead of running elsewhere', () => {
+  const s = store.create({ cwd: path.join(tmp, 'gone') });
+  s.cwd = path.join(tmp, 'gone-for-good');
+  assert.throws(() => runner.send(s.id, 'plain hi'), /folder no longer exists/);
+});
+
+test('deleting a fork keeps images the original still shows', () => {
+  const uploads = require('../lib/uploads');
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC';
+  const [im] = uploads.saveAll([{ data: PNG }]);
+  const a = store.create({ cwd: tmp });
+  const b = store.create({ cwd: tmp });
+  a.transcript.push({ kind: 'user', text: 'x', images: [im] });
+  b.transcript.push({ kind: 'user', text: 'x', images: [{ ...im }] });
+  store.remove(b.id);
+  assert.ok(uploads.file(im.id), 'still there for the original');
+  store.remove(a.id);
+  assert.strictEqual(uploads.file(im.id), null);
+});
+
+test('terminal: background jobs do not hang it, and multibyte output survives chunking', async () => {
+  const dir = path.join(tmp, 'term2');
+  fs.mkdirSync(dir);
+  const s = store.create({ cwd: dir });
+  const ended = () => new Promise((res) => terminal.onEvent((e) => e.id === s.id && e.running === false && res()));
+  let done = ended();
+  terminal.run(s, 'sleep 30 & echo started');
+  await Promise.race([done, new Promise((_, rej) => setTimeout(() => rej(new Error('stuck running')), 4000))]);
+  assert.match(terminal.state(s).buffer, /started/);
+  terminal.clear(s);
+  done = ended();
+  terminal.run(s, `node -e "process.stdout.write('é'.repeat(100000))"`);
+  await done;
+  const out = terminal.state(s).buffer;
+  assert.ok(!out.includes('�'), 'no broken characters');
+  assert.strictEqual((out.slice(out.indexOf('\n') + 1).match(/é/g) || []).length, 100000); // after the echoed command
+  terminal.close(s.id);
+});
+
+test('file viewer treats names literally', async () => {
+  const dir = path.join(tmp, 'literal');
+  const g = repo(dir);
+  fs.writeFileSync(path.join(dir, '[a].js'), 'x\n');
+  fs.writeFileSync(path.join(dir, 'a.js'), 'x\n');
+  g('add', '.');
+  g('commit', '-qm', 'two');
+  fs.writeFileSync(path.join(dir, 'a.js'), 'y\n');
+  const s = store.create({ cwd: dir });
+  assert.strictEqual((await files.read(s, '[a].js')).status, null, 'unchanged, though a.js matches the glob');
 });
 
 test.after(() => {

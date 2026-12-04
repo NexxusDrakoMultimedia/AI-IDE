@@ -60,7 +60,7 @@ async function api(path, opts = {}) {
     location.href = `${data.login}?next=${encodeURIComponent(location.pathname)}`;
     throw new Error('Log in first');
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code || null });
   return data;
 }
 
@@ -813,6 +813,7 @@ function closeTab(id) {
   if (ui.active === id) ui.active = ui.openTabs[Math.min(i, ui.openTabs.length - 1)] || null;
   saveTabs();
   render();
+  if (term.open) loadTerm();
 }
 async function send() {
   const text = $('input').value.trim();
@@ -828,13 +829,19 @@ async function send() {
       atts.forEach((a) => URL.revokeObjectURL(a.url));
       return;
     } catch (e) {
-      if (e.status !== 409) {
+      if (e.code !== 'BUSY') {
         toast(e.message);
         $('input').value = text;
         ui.attachments = atts;
         return renderAttachments();
       }
-      // The turn is wrapping up: fall through to the queue.
+      // The turn is wrapping up: queue it, and send it now if the turn ended meanwhile.
+      atts.forEach((a) => URL.revokeObjectURL(a.url));
+      (ui.queue ||= {})[s.id] = [...(ui.queue[s.id] || []), { text, attachments: atts.map((a) => ({ data: a.data })) }];
+      toast(`Queued for ${num(s)}; sent when Claude finishes.`);
+      const cur = ui.sessions.get(s.id);
+      if (cur) flushQueue(cur);
+      return;
     }
   }
   if (s.status === 'working') {
@@ -1291,9 +1298,17 @@ function connect() {
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
     render();
+    if (term.open) loadTerm();
   });
-  es.onopen = () => $('machineName').parentElement.querySelector('.dot-green').style.background = '';
-  es.onerror = () => ($('machineName').parentElement.querySelector('.dot-green').style.background = '#e25c4b');
+  es.onopen = () => {
+    $('machineName').parentElement.querySelector('.dot-green').style.background = '';
+    if (ui.esDropped) termReconnected();
+    ui.esDropped = false;
+  };
+  es.onerror = () => {
+    ui.esDropped = true;
+    $('machineName').parentElement.querySelector('.dot-green').style.background = '#e25c4b';
+  };
 }
 
 async function refreshRepos() {
