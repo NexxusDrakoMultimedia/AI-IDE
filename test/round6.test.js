@@ -123,9 +123,11 @@ test('protect: gitignore-style patterns, absolute rules, ask or deny per turn', 
   const dir = path.join(tmp, 'prot');
   repo(dir);
   store.create({ cwd: dir });
-  assert.throws(() => repoconf.update(dir, { protect: 'infra/**\n../bad' }), /relative/);
-  repoconf.update(dir, { protect: 'infra/**' });
-  const pats = protect.patternsFor(dir);
+  // Keyed by the path git reports (on Windows the temp folder can be an 8.3 short name).
+  const main = protect.tops(dir).main;
+  assert.throws(() => repoconf.update(main, { protect: 'infra/**\n../bad' }), /relative/);
+  repoconf.update(main, { protect: 'infra/**' });
+  const pats = protect.patternsFor(main);
   assert.ok(pats.includes('infra/**') && pats.includes('CLAUDE.md'));
   const ask = protect.rulesFor(dir);
   const top = protect.tops(dir).top;
@@ -293,11 +295,12 @@ test('follow-ups: wait for the turn, keep order, pause on a stop, resume', async
   assert.strictEqual(s.transcript.filter((t) => t.kind === 'user').pop().text, 'plain later');
 });
 
-test('follow-ups after the checks: sent once they pass, paused when they fail', async () => {
+test('follow-ups after the checks: sent once they pass, paused when they fail', { skip: !require('../lib/platform').bash() && 'needs bash for the checks command' }, async () => {
   const dir = path.join(tmp, 'fupchecks');
   repo(dir);
   const s = store.create({ cwd: dir });
-  repoconf.update(dir, { checks: { command: 'test ! -e bad.txt', auto: true } });
+  const main = await repoconf.mainTop(dir);
+  repoconf.update(main, { checks: { command: 'test ! -e bad.txt', auto: true } });
   runner.send(s.id, 'needs approval');
   await until(() => s.transcript.some((t) => t.kind === 'approval' && t.state === 'pending'));
   followups.add(s, 'plain after checks', 'checks');
@@ -314,7 +317,7 @@ test('follow-ups after the checks: sent once they pass, paused when they fail', 
   await until(() => s.followupsPaused, 15000);
   assert.match(s.followupsPaused, /checks/i);
   followups.clear(s);
-  repoconf.update(dir, { checks: { command: '', auto: false } });
+  repoconf.update(main, { checks: { command: '', auto: false } });
 });
 
 /* ---------- since you left ---------- */
@@ -556,7 +559,7 @@ test('HTTP: presence, digest, seen, follow-ups, handoff, persona, review, protec
     // Repository protect list through repo-config.
     assert.strictEqual((await post('repo-config', { cwd: dir, protect: 'infra/**\n/abs' })).status, 400);
     assert.strictEqual((await post('repo-config', { cwd: dir, protect: 'infra/**' })).status, 200);
-    assert.deepStrictEqual(repoconf.get(dir).protect, ['infra/**']);
+    assert.deepStrictEqual(repoconf.get(await repoconf.mainTop(dir)).protect, ['infra/**']);
     assert.ok((await get(`repo-config?cwd=${encodeURIComponent(dir)}`)).body.protectDefaults.includes('CLAUDE.md'));
 
     // Wrap-up: remove only what is safe.
