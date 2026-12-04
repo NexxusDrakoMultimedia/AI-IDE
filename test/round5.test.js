@@ -116,7 +116,7 @@ test('repo config: validated, keyed by the main checkout, shared by worktrees; c
   const dir = path.join(tmp, 'rc');
   repo(dir);
   const top = await repoconf.mainTop(dir);
-  assert.strictEqual(top, fs.realpathSync(dir));
+  assert.strictEqual(top, fs.realpathSync.native(dir));
   assert.throws(() => repoconf.update(top, { setup: { copy: ['../etc/passwd'] } }), /inside the repository/);
   assert.throws(() => repoconf.update(top, { setup: { command: 'a\nb' } }), /one line/);
   repoconf.update(top, { setup: { copy: '.env\nconfig/local.json', command: 'echo hi' }, checks: { command: 'true', autoFix: 9 } });
