@@ -80,8 +80,13 @@ const changed = (s) => broadcast('session', s);
 setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
 checks.init({ send: (id, text) => runner.send(id, text), changed });
 // A new chat's first message: worktree setup first (messages wait for it), then the turn.
-function startChat(s, text) {
-  if (s.worktree && !s.worktree.removed) setup.start(s);
+// Look up the worktree's setup recipe first: with one, setup starts and holds the message;
+// without, the message goes straight to Claude (no "waiting for setup" note).
+async function startChat(s, text) {
+  if (s.worktree && !s.worktree.removed) {
+    const recipe = await setup.recipeOf(s.worktree).catch(() => null);
+    if (setup.needed(recipe)) setup.start(s);
+  }
   return runner.send(s.id, text);
 }
 batch.init({ start: startChat, changed });
@@ -443,7 +448,7 @@ async function api(req, res, url) {
     for (const s of made) {
       broadcast('session', s);
       try {
-        startChat(s, text);
+        await startChat(s, text);
       } catch (e) {
         s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
         broadcast('session', s);
@@ -557,7 +562,7 @@ async function api(req, res, url) {
       if (method === 'POST' && parts[1] === 'push') return json(res, 200, await gitlib.push(top, { force: !!q.force }));
       if (method === 'POST' && parts[1] === 'ignore') return json(res, 200, await gitlib.ignore(top, q.files));
     } catch (e) {
-      return json(res, 409, { error: e.message, code: e.code || null, hits: e.hits || undefined, repo: e.repo || undefined });
+      return json(res, 409, { error: e.message, code: e.code || null, hits: e.hits || undefined, repo: e.repo || undefined, incomplete: e.incomplete || undefined });
     }
     return json(res, 404, { error: 'Unknown git action' });
   }
@@ -588,14 +593,14 @@ async function api(req, res, url) {
       return json(res, 400, { error: e.message });
     }
   }
-  if (method === 'GET' && parts[0] === 'doctor') {
-    const st = store.load();
-    const first = !st.doctorSeen;
-    if (url.searchParams.get('seen')) {
-      st.doctorSeen = Date.now();
-      store.save();
-    }
-    return json(res, 200, { ...(await doctor.check({ port: PORT, host: HOST })), firstRun: first });
+  // GET only reads; the page marks the first-run check as seen once it has shown it.
+  if (method === 'GET' && parts[0] === 'doctor' && !parts[1]) {
+    return json(res, 200, { ...(await doctor.check({ port: PORT, host: HOST })), firstRun: !store.load().doctorSeen });
+  }
+  if (method === 'POST' && parts[0] === 'doctor' && parts[1] === 'seen') {
+    store.load().doctorSeen = Date.now();
+    store.save();
+    return json(res, 200, { ok: true });
   }
   if (method === 'GET' && parts[0] === 'dirs') {
     try {
@@ -651,7 +656,7 @@ async function api(req, res, url) {
     broadcast('session', s);
     if (body.text) {
       try {
-        startChat(s, body.text);
+        await startChat(s, body.text);
       } catch (e) {
         s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
         store.save();
@@ -800,9 +805,9 @@ async function api(req, res, url) {
           if (!force.secrets && s.worktree.baseBranch) {
             const d = await gitlib.gitx(s.worktree.base, ['diff', '--no-color', '--no-ext-diff', '-U0', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
             try {
-              await gitlib.secretGate(s.worktree.base, d.out, 'merged');
+              await gitlib.secretGate(s.worktree.base, d.ok && d.out.length <= 5_000_000 ? d.out : null, 'merged');
             } catch (e) {
-              if (e.code === 'secrets') return json(res, 409, { error: e.message, code: 'secrets', hits: e.hits, repo: e.repo });
+              if (e.code === 'secrets') return json(res, 409, { error: e.message, code: 'secrets', hits: e.hits, repo: e.repo, incomplete: !!e.incomplete });
               throw e;
             }
           }
@@ -816,7 +821,7 @@ async function api(req, res, url) {
           // The chats in this worktree can no longer rewind; give their snapshot refs back first.
           const keep = new Set(store.sessions().filter((o) => !peers.includes(o)).flatMap((o) => snapsOf(o).map((n) => n.commit)));
           const theirs = peers.flatMap(snapsOf).filter((n) => !keep.has(n.commit));
-          const r = await worktree.remove(s.worktree, { force: !!body.force });
+          const r = await worktree.remove(s.worktree, { force: body.force === true });
           await snapshot.release(theirs.map((n) => ({ ...n, top: s.worktree.base }))).catch(() => {});
           for (const o of peers) {
             delete o.baseSnapshot;
@@ -1075,6 +1080,8 @@ async function recentFolders() {
 // approvals; optionally forget "allow and remember" choices. Returns what it stopped.
 async function stopEverything({ clearGrants = false } = {}) {
   const note = 'Stopped by Stop everything';
+  // Hold the batches first, so a stopped turn does not start the next queued task.
+  const held = batch.holdAll().map((s) => ({ id: s.id, number: s.number, title: s.title }));
   const ids = runner.stopAll({ note });
   const stopped = ids.map((id) => store.get(id)).filter(Boolean).map((s) => ({ id: s.id, number: s.number, title: s.title }));
   const other = [];
@@ -1103,7 +1110,6 @@ async function stopEverything({ clearGrants = false } = {}) {
       console.error(`Could not pause schedules: ${e.message}`);
     }
   }
-  const held = batch.holdAll().map((s) => ({ id: s.id, number: s.number, title: s.title }));
   let grantsCleared = 0;
   if (clearGrants) {
     for (const s of store.sessions()) {
@@ -1179,7 +1185,8 @@ async function sessionAction(s, action, body) {
     if (!s.worktree || s.worktree.removed) throw new Error('Only a chat with its own worktree can sync');
     const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
     const working = peers.find((o) => runner.isRunning(o.id));
-    if (working && a !== 'resolve') throw Object.assign(new Error('Claude is working in this worktree. Wait for the turn to end.'), { code: 'BUSY' });
+    // Resolve too: a merge started under a running turn would mix into its edits.
+    if (working) throw Object.assign(new Error(working.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(working.number).padStart(4, '0')}, which shares this worktree. Wait for its turn to end.`), { code: 'BUSY' });
     if (a === 'abort') {
       busy();
       await worktree.abortSync(s.worktree);

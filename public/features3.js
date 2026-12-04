@@ -65,7 +65,7 @@ function itemExtra(t) {
   if (t.kind !== 'watchdog') return '';
   if (t.resolved) return `<div class="ap-done">Watchdog: ${esc(t.reason)} · continued</div>`;
   return `<div class="wd-card" data-wd="${esc(t.id)}">
-    <div class="ap-kind">🐕 STOPPED BY THE WATCHDOG${t.unattended ? ' · UNATTENDED LIMITS' : ''}</div>
+    <div class="ap-kind">🐕 ${t.limitOnly ? 'SPEND LIMIT REACHED' : 'STOPPED BY THE WATCHDOG'}${t.unattended ? ' · UNATTENDED LIMITS' : ''}</div>
     <div class="ap-title">${esc(t.reason.charAt(0).toUpperCase() + t.reason.slice(1))}</div>
     <div class="ap-sub">${t.tools ? `${plural(t.tools, 'tool call')} this turn. ` : ''}Check what it was doing before letting it go on. Limits are in Settings → Watchdog &amp; unattended.</div>
     <div class="ap-btns"><button class="ap-yes" data-wd-act="continue" data-wd-id="${esc(t.id)}">Continue</button>
@@ -140,6 +140,11 @@ function openSetup(s) {
 // Keep an open log dialog current as the session changes.
 function refreshLog(s) {
   if (!f3.logFor || f3.logFor.id !== s.id || !$('diffDialog').open) return;
+  if (f3.logFor.kind === 'pr') {
+    if (s.pr) openPrState(s);
+    return;
+  }
+  if (f3.logFor.kind !== 'checks' && f3.logFor.kind !== 'setup') return;
   const pre = $('diffBody').querySelector('pre.log');
   const atEnd = pre && pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
   $('diffBody').innerHTML = f3.logFor.kind === 'checks' ? checksHtml(s) : setupHtml(s);
@@ -227,12 +232,13 @@ async function syncAction(s, act) {
 
 /* ---------- merge, commit and push with the gates ---------- */
 async function mergeWithGates(s, body) {
+  // Only a merge has gates; remove's force is a plain true/false.
+  if (body.action !== 'merge') return api(`sessions/${s.id}/worktree`, { body });
   body = { ...body, force: { ...(body.force || {}) } };
   for (;;) {
     try {
       return await api(`sessions/${s.id}/worktree`, { body });
     } catch (e) {
-      if (body.action !== 'merge') throw e;
       if (e.code === 'checks' || e.code === 'overlap') {
         if (!confirm(e.message)) return null;
         body.force[e.code] = true;
@@ -276,19 +282,31 @@ async function pushWithScan(repoPath) {
   }
 }
 // Show the hits; resolve with the chosen action ('exclude' | 'ignore' | 'anyway' | 'allowed') or null.
+// One prompt at a time: a new one settles the previous with null.
+var pendingSecrets = null;
 function secretsPrompt(err, { what, actions }) {
   const hits = err.hits || [];
-  $('secretsTitle').textContent = `${hits.length === 1 ? 'A possible secret' : `${hits.length} possible secrets`} would be ${what}`;
-  $('secretsWhat').textContent = 'Check each one. A real key should leave the commit and be rotated if it was ever shared.';
+  if (pendingSecrets) pendingSecrets(null, true); // the dialog stays open for this prompt
+  if (!hits.length) {
+    // The scan could not finish (err.incomplete): nothing to list or allow, only go ahead or not.
+    actions = actions.filter((a) => a === 'anyway');
+    $('secretsTitle').textContent = `The changes that would be ${what} were not fully scanned`;
+    $('secretsWhat').textContent = err.message;
+  } else {
+    $('secretsTitle').textContent = `${hits.length === 1 ? 'A possible secret' : `${hits.length} possible secrets`} would be ${what}`;
+    $('secretsWhat').textContent = 'Check each one. A real key should leave the commit and be rotated if it was ever shared.';
+  }
   $('secretsList').innerHTML = hits.map((h) => `<div class="secret-row"><b>${esc(h.label)}</b> <code>${esc(h.file || '')}${h.line ? `:${h.line}` : ''}</code><pre>${esc(h.preview)}</pre></div>`).join('');
   const labels = { exclude: 'Remove these files from the commit', ignore: 'Add them to .gitignore', anyway: `${what === 'committed' ? 'Commit' : what === 'pushed' ? 'Push' : 'Merge'} anyway` };
-  $('secretsActions').innerHTML = `${err.repo ? '<button type="button" data-sec="allowed" title="Remember these values as not secret in this repository">Not secrets</button>' : ''}<span class="spacer"></span><button type="button" data-sec="">Cancel</button>${actions.map((a) => `<button type="button" data-sec="${a}" class="${a === 'anyway' ? 'danger' : 'btn-primary'}">${labels[a]}</button>`).join('')}`;
+  $('secretsActions').innerHTML = `${err.repo && hits.length ? '<button type="button" data-sec="allowed" title="Remember these values as not secret in this repository">Not secrets</button>' : ''}<span class="spacer"></span><button type="button" data-sec="">Cancel</button>${actions.map((a) => `<button type="button" data-sec="${a}" class="${a === 'anyway' ? 'danger' : 'btn-primary'}">${labels[a]}</button>`).join('')}`;
   return new Promise((resolve) => {
     const dlg = $('secretsDialog');
-    const done = (v) => {
+    const done = (v, keepOpen = false) => {
+      if (pendingSecrets !== done) return;
+      pendingSecrets = null;
       $('secretsActions').onclick = null;
       dlg.onclose = null;
-      if (dlg.open) dlg.close();
+      if (dlg.open && !keepOpen) dlg.close();
       resolve(v);
     };
     $('secretsActions').onclick = async (e) => {
@@ -304,8 +322,9 @@ function secretsPrompt(err, { what, actions }) {
       }
       done(b.dataset.sec || null);
     };
+    pendingSecrets = done;
     dlg.onclose = () => done(null);
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
   });
 }
 
@@ -366,9 +385,14 @@ function triageReason(it) {
   const last = lastReply(s);
   return `<b>Waiting on you${s.questions ? ` · ${plural(s.questions, 'question')}` : ''}</b><div class="tri-reply">${md(String(last || '').slice(-600))}</div>`;
 }
+const triageKeyOf = (it) => `${it.s.id}|${it.why}|${(it.ap || it.wd || {}).id || ''}`;
 function renderTriage() {
   const items = (f3.triage.items = triageItems());
+  // Follow the selected item when the list reorders; else keep the position.
+  const at = f3.triage.key ? items.findIndex((it) => triageKeyOf(it) === f3.triage.key) : -1;
+  if (at >= 0) f3.triage.sel = at;
   f3.triage.sel = Math.min(f3.triage.sel, Math.max(0, items.length - 1));
+  f3.triage.key = items[f3.triage.sel] ? triageKeyOf(items[f3.triage.sel]) : null;
   $('triageCount').textContent = items.length ? `· ${items.length}` : '';
   $('triageBody').innerHTML = items.length
     ? items.map((it, i) => `<div class="tri ${i === f3.triage.sel ? 'sel' : ''}" data-tri="${i}"><div class="tri-head"><span class="ico">${esc(it.s.icon)}</span><b>${num(it.s)}: ${esc(it.s.title)}</b><span class="muted">${esc(it.s.repo)} · ${dur(Date.now() - it.s.lastActivity)} ago</span></div><div class="tri-body">${triageReason(it)}</div>${i === f3.triage.sel ? `<div class="tri-keys">${triageKeys(it)}</div>` : ''}</div>`).join('')
@@ -391,6 +415,7 @@ function triageKeys(it) {
 function openTriage() {
   if (document.querySelector('dialog[open]') && !$('triageDialog').open) return;
   f3.triage.sel = 0;
+  f3.triage.key = null;
   renderTriage();
   if (!$('triageDialog').open) $('triageDialog').showModal();
 }
@@ -398,11 +423,13 @@ async function triageKey(e) {
   const it = f3.triage.items[f3.triage.sel];
   const k = e.key.toLowerCase();
   if (k === 'j' || e.key === 'ArrowDown') {
-    f3.triage.sel = Math.min(f3.triage.sel + 1, f3.triage.items.length - 1);
+    f3.triage.sel = Math.max(0, Math.min(f3.triage.sel + 1, f3.triage.items.length - 1));
+    f3.triage.key = null;
     return renderTriage(), e.preventDefault();
   }
   if (k === 'k' || e.key === 'ArrowUp') {
     f3.triage.sel = Math.max(0, f3.triage.sel - 1);
+    f3.triage.key = null;
     return renderTriage(), e.preventDefault();
   }
   if (!it || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -528,15 +555,24 @@ async function openDoctor({ auto = false } = {}) {
   if (!$('doctorDialog').open && !auto) $('doctorDialog').showModal();
   let r;
   try {
-    r = await api(`doctor${auto ? '?seen=1' : ''}`);
+    r = await api('doctor');
   } catch (e) {
     $('doctorBody').innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
     return;
   }
-  if (auto && (!r.firstRun || document.querySelector('dialog[open]'))) return;
+  if (auto && !r.firstRun) return;
+  if (auto && document.querySelector('dialog[open]')) {
+    // Another dialog is up: show the check once it closes.
+    const other = document.querySelector('dialog[open]');
+    other.addEventListener('close', () => setTimeout(() => !document.querySelector('dialog[open]') && openDoctor({ auto: true }), 0), { once: true });
+    return;
+  }
   $('doctorBody').innerHTML = `${r.ok ? '<p>Everything is ready.</p>' : '<p>Some things need attention before chats can run.</p>'}<div class="doc-rows">${r.rows.map((x) => `<div class="doc-row ${x.ok ? 'ok' : x.warn ? 'warn' : 'bad'}"><span class="doc-ico">${x.ok ? '✓' : x.warn ? '?' : '✗'}</span><div><b>${esc(x.label)}</b><div class="muted">${esc(x.detail || '')}</div>${x.fix ? `<div class="doc-fix">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>`;
   $('doctorDemo').hidden = r.ok || r.demo;
-  if (auto) $('doctorDialog').showModal();
+  if (auto) {
+    $('doctorDialog').showModal();
+    api('doctor/seen', { method: 'POST', body: {} }).catch(() => {});
+  }
 }
 async function tryDemo() {
   try {
@@ -599,18 +635,24 @@ async function openShip(s) {
   draftPr(s);
 }
 async function draftPr(s) {
+  // A token per draft: a slow answer for another chat, or an older draft, is dropped.
+  const token = {};
+  f3.prDraft = token;
+  const current = () => f3.prDraft === token && f3.pr && f3.pr.id === s.id && $('prDialog').open;
   $('prRedraft').disabled = true;
   try {
     const d = await api(`sessions/${s.id}/pr`, { body: { action: 'draft' } });
+    if (!current()) return;
     $('prTitle').value = d.title;
     $('prBody').value = d.body;
     f3.pr.base = d.base;
     $('prInfo').textContent = `${d.branch} → ${d.base}. The IDE pushes the branch, then runs gh pr create.`;
   } catch (e) {
+    if (!current()) return;
     $('prInfo').textContent = '';
     $('prError').textContent = e.message;
   } finally {
-    $('prRedraft').disabled = false;
+    if (f3.prDraft === token) $('prRedraft').disabled = false;
   }
 }
 async function createPr() {

@@ -180,11 +180,17 @@ test('runner holds a message while setup runs', async () => {
   const dir = path.join(tmp, 'hold');
   repo(dir);
   const s = store.create({ cwd: dir });
+  s.worktree = { path: dir, cwd: dir, base: dir, branch: 'x', baseBranch: 'main' };
   s.setup = { state: 'running' };
-  const r = runner.send(s.id, 'plain hello');
+  const r = runner.send(s.id, 'plain hello', { unattended: true });
   assert.deepStrictEqual(r, { queued: true });
   assert.strictEqual(s.setupQueue.length, 1);
+  assert.strictEqual(s.setupQueue[0].unattended, true, 'an unattended message stays unattended after the wait');
   assert.ok(!runner.isRunning(s.id));
+  // A removed worktree holds nothing.
+  s.worktree.removed = true;
+  assert.ok(!setup.hold(s, 'late', []));
+  delete s.worktree;
   delete s.setup;
   delete s.setupQueue;
 });
@@ -282,6 +288,71 @@ test('a chat over its spend limit refuses new turns until continued', async () =
   } finally {
     config.update({ chatBudgetUsd: 0 });
   }
+});
+
+test('review fixes: a turn that crosses the spend limit ends with a limit card, not a stop', async () => {
+  const dir = path.join(tmp, 'budget2');
+  repo(dir);
+  const s = store.create({ cwd: dir });
+  config.update({ chatBudgetUsd: 0.0005 });
+  try {
+    runner.send(s.id, 'plain hi');
+    await done(s);
+    const card = s.transcript.find((t) => t.kind === 'watchdog');
+    assert.ok(card && card.budget && card.limitOnly, 'a spend-limit card');
+    assert.ok(!s.transcript.some((t) => t.kind === 'note' && /Stopped by watchdog/.test(t.text)), 'the finished turn was not called stopped');
+    assert.throws(() => runner.send(s.id, 'plain again'), (e) => e.code === 'CHAT_BUDGET');
+    assert.strictEqual(s.transcript.filter((t) => t.kind === 'watchdog').length, 1, 'one card, not one per refused message');
+  } finally {
+    config.update({ chatBudgetUsd: 0 });
+  }
+});
+
+test('review fixes: watchdog repeats reset after an edit; subagents count apart', () => {
+  config.update({ watchdogRepeats: 3 });
+  try {
+    const w = watchdog.create();
+    const t = { command: 'npm test' };
+    assert.strictEqual(w.tool('Bash', t), null);
+    assert.strictEqual(w.tool('Bash', t), null);
+    w.tool('Edit', { file_path: 'a.js', old_string: 'x', new_string: 'y' });
+    assert.strictEqual(w.tool('Bash', t), null, 'a test run after an edit is a new attempt');
+    assert.strictEqual(w.tool('Bash', t), null);
+    assert.strictEqual(w.tool('Bash', t, 'sub1'), null, 'a subagent has its own counts');
+    assert.match(w.tool('Bash', t), /same Bash call 3 times/);
+    // The same edit over and over still counts.
+    const e = { file_path: 'a.js', old_string: 'x', new_string: 'y' };
+    const w2 = watchdog.create();
+    w2.tool('Edit', e);
+    w2.tool('Edit', e);
+    assert.match(w2.tool('Edit', e) || '', /same Edit call/);
+  } finally {
+    config.update({ watchdogRepeats: 6 });
+  }
+});
+
+test('review fixes: redaction removes whole private keys and masks secrets where they are', () => {
+  const key = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow' + 'IBAAKCAQEA\nabc\n-----END RSA PRIVATE KEY-----';
+  const out = secrets.redact(`before\n${key}\nafter`);
+  assert.ok(!/MIIEow|abc/.test(out));
+  assert.match(out, /before\n\[redacted private key\]\nafter/);
+  assert.ok(!/MIIE/.test(secrets.redact('-----BEGIN PRIVATE KEY-----\nMIIEvQ' + 'IBADANBg')), 'an unterminated key is cut to the end');
+  // A password equal to the user name is redacted in the password position.
+  assert.strictEqual(secrets.redact('postgres://Hunter2pw:Hunter2pw@db/x'), 'postgres://Hunter2pw:[redacted]@db/x');
+  // The preview masks every secret on the line.
+  const hits = secrets.scanText(`a=${AWS} b=AKIA${'Z'.repeat(16)}`);
+  assert.strictEqual(hits.length, 2);
+  for (const h of hits) assert.ok(!h.preview.includes(AWS) && !h.preview.includes('Z'.repeat(16)));
+  // A merge's combined diff (--cc) keeps its new-file line numbers.
+  const cc = `diff --cc a.env\n--- a/a.env\n+++ b/a.env\n@@@ -1,1 -1,1 +1,2 @@@\n++KEY=${AWS}\n`;
+  const d = secrets.scanDiff(cc);
+  assert.strictEqual(d.length, 1);
+  assert.strictEqual(d[0].file, 'a.env');
+  assert.strictEqual(d[0].line, 1);
+});
+
+test('review fixes: the secret gate refuses an unscannable diff unless forced', async () => {
+  await assert.rejects(gitlib.secretGate(tmp, null, 'pushed'), (e) => e.code === 'secrets' && e.incomplete && e.hits.length === 0);
 });
 
 test('unattended turns use the unattended mode, ignore remembered grants and deny risky rules', async () => {
@@ -459,6 +530,11 @@ test('HTTP: dirs, repo config, stop everything, batch, sync, merge gates and the
     assert.ok(doc.body.rows.find((r) => r.id === 'cli').ok, 'the fake CLI answers --version');
     assert.ok(doc.body.rows.find((r) => r.id === 'git').ok);
     assert.ok(doc.body.rows.find((r) => r.id === 'data').ok);
+    // GET only reads; POST doctor/seen marks the first-run check as shown.
+    const first = doc.body.firstRun;
+    assert.strictEqual((await get('doctor')).body.firstRun, first);
+    assert.strictEqual((await post('doctor/seen', {})).status, 200);
+    assert.strictEqual((await get('doctor')).body.firstRun, false);
 
     // Snooze through the patch endpoint, validated.
     assert.strictEqual((await post(`sessions/${s.id}/patch`, { snoozedUntil: Date.now() + 60e3 })).status, 200);

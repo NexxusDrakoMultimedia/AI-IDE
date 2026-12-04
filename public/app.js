@@ -60,7 +60,8 @@ async function api(path, opts = {}) {
     location.href = `${data.login}?next=${encodeURIComponent(location.pathname)}`;
     throw new Error('Log in first');
   }
-  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code || null });
+  // Keep the server's extra fields (hits, repo, files, compare…) on the error.
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), data, { status: res.status, code: data.code || null });
   return data;
 }
 
