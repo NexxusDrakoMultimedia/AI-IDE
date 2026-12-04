@@ -124,6 +124,8 @@ async function api(req, res, url) {
     const action = parts[2];
     if (method === 'DELETE' && !action) {
       runner.stop(s.id);
+      insights.stop(s.id);
+      suggest.stop(s.id);
       store.remove(s.id);
       broadcast('removed', { id: s.id });
       return json(res, 200, { ok: true });
@@ -193,6 +195,7 @@ if (require.main === module) {
   const shutdown = () => {
     runner.stopAll();
     insights.stopAll();
+    suggest.stopAll();
     store.save(true);
     process.exit(0);
   };

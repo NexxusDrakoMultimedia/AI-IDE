@@ -64,3 +64,53 @@ test('no loose-end card when a new-topic card covers the latest message', () => 
   S.addFromInsights(s, [{ type: 'follow_up', title: 'Mortgage later', detail: '', prompt: 'p' }, { type: 'next_step', title: 'Go on', detail: '', prompt: 'p' }]);
   assert.deepStrictEqual(s.transcript.filter((t) => t.kind === 'suggestion').map((t) => t.type), ['new_topic', 'next_step']);
 });
+
+// --- act(): uses a fake runner so no CLI is called ---
+const store = require('../lib/store');
+function fakeRunner(busy) {
+  const calls = { stop: 0, send: [] };
+  S.useRunner({ isRunning: () => busy, stop: () => { calls.stop++; busy = false; }, send: (id, text) => calls.send.push([id, text]) });
+  return calls;
+}
+function topicSession(lastIsCard) {
+  const s = store.create({ title: 'Payments', cwd: process.cwd() });
+  s.transcript.push({ kind: 'user', id: 'a', text: 'pay bills' });
+  s.transcript.push({ kind: 'suggestion', id: 'card', type: 'new_topic', state: 'open', title: 'Esc note', forItem: 'a',
+    brief: { from: { number: s.number, title: s.title }, ask: 'esc note', justHappened: '', carry: [], repo: null, leftBehind: '' } });
+  if (!lastIsCard) s.transcript.push({ kind: 'user', id: 'b', text: 'later message' });
+  return s;
+}
+
+test('double accept creates one chat', async () => {
+  const calls = fakeRunner(true);
+  const s = topicSession(true);
+  const [r1, r2] = await Promise.allSettled([S.act(s, 'card', 'accept'), S.act(s, 'card', 'accept')]);
+  assert.strictEqual(r1.status, 'fulfilled');
+  assert.strictEqual(r2.status, 'rejected');
+  assert.strictEqual(calls.send.length, 1);
+  assert.strictEqual(s.transcript.find((t) => t.id === 'card').state, 'accepted');
+});
+
+test('accepting stops the turn only when it is for the card’s message', async () => {
+  let calls = fakeRunner(true);
+  await S.act(topicSession(true), 'card', 'accept');
+  assert.strictEqual(calls.stop, 1);
+  calls = fakeRunner(true);
+  await S.act(topicSession(false), 'card', 'accept');
+  assert.strictEqual(calls.stop, 0);
+});
+
+test('a chat moved out of a demo session stays a demo session', async () => {
+  fakeRunner(false);
+  const s = topicSession(true);
+  s.demo = true;
+  const { session } = await S.act(s, 'card', 'accept');
+  assert.strictEqual(session.demo, true);
+});
+
+test('a failed accept reopens the card', async () => {
+  S.useRunner({ isRunning: () => false, stop() {}, send() { throw new Error('boom'); } });
+  const s = topicSession(true);
+  await assert.rejects(S.act(s, 'card', 'accept'), /boom/);
+  assert.strictEqual(s.transcript.find((t) => t.id === 'card').state, 'open');
+});

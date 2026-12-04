@@ -17,6 +17,7 @@ const ui = {
   machine: '',
   build: '',
   stick: true,
+  pendingSg: new Set(),
 };
 
 /* ---------- formatting ---------- */
@@ -239,28 +240,32 @@ function suggestionCard(t) {
   const k = SUGGEST[t.type];
   const s = ui.sessions.get(ui.active);
   if (!k || !s) return '';
-  if (t.state !== 'open') {
+  if (t.state !== 'open' && t.state !== 'accepting') {
     let msg = { accepted: 'Accepted', dismissed: t.type === 'new_topic' ? 'Kept here' : 'Dismissed', expired: 'Replaced by newer suggestions' }[t.state] || t.state;
     if (t.movedTo) msg = `${t.type === 'new_topic' ? 'Moved to' : 'Started in'} <a href="#" data-open="${t.movedTo.id}">${String(t.movedTo.number).padStart(4, '0')} →</a>`;
     return `<div class="sg-done sg-${t.type}">${k.icon} ${esc(k.label)} · ${esc(t.title)} · ${msg}</div>`;
   }
+  // Show exactly what Accept sends, expanded, as plain text.
   const extra = t.type === 'new_topic' && t.brief
-    ? `<details class="sg-more"><summary>What the new chat gets</summary>${briefHtml(t.brief)}</details>`
-    : t.prompt ? `<details class="sg-more" ${t.type === 'follow_up' ? '' : ''}><summary>${t.type === 'follow_up' ? 'What the new chat gets' : 'What will be sent'}</summary><div class="sg-brief"><p>${md(t.prompt)}</p></div></details>` : '';
+    ? `<details class="sg-more" open><summary>What the new chat gets</summary>${briefHtml(t.brief)}</details>`
+    : t.prompt ? `<details class="sg-more" open><summary>${t.type === 'follow_up' ? 'What the new chat gets' : 'What will be sent'}</summary><div class="sg-brief"><p class="sg-exact">${esc(t.prompt)}</p></div></details>` : '';
+  const busy = t.state === 'accepting' || ui.pendingSg.has(t.id) ? 'disabled' : '';
   return `<div class="sg sg-${t.type}" data-sg="${t.id}">
     <div class="sg-kind">${k.icon} ${esc(k.label.toUpperCase())}</div>
     ${t.type === 'new_topic' ? `<div class="sg-sub">This chat: ${esc(s.title)} · ${esc(s.repo)}</div>` : ''}
     <div class="sg-title">${esc(t.title)}</div>
     ${t.detail ? `<div class="sg-detail">${esc(t.detail)}</div>` : ''}
     <div class="sg-btns">
-      <button class="sg-yes" data-sg-act="accept" data-sg-id="${t.id}"><b>${esc(k.yes)}</b><span>${k.yesSub(t, s)}</span></button>
-      <button class="sg-no" data-sg-act="${k.edit ? 'edit' : 'dismiss'}" data-sg-id="${t.id}"><b>${esc(k.no)}</b><span>${esc(k.noSub)}</span></button>
+      <button class="sg-yes" data-sg-act="accept" data-sg-id="${t.id}" ${busy}><b>${esc(k.yes)}</b><span>${k.yesSub(t, s)}</span></button>
+      <button class="sg-no" data-sg-act="${k.edit ? 'edit' : 'dismiss'}" data-sg-id="${t.id}" ${busy}><b>${esc(k.no)}</b><span>${esc(k.noSub)}</span></button>
     </div>${extra}</div>`;
 }
 async function actSuggestion(id, action) {
   const s = ui.sessions.get(ui.active);
-  if (!s) return;
+  if (!s || ui.pendingSg.has(id)) return;
   const card = s.transcript.find((t) => t.id === id);
+  if (!card) return;
+  ui.pendingSg.add(id); // survives re-renders, so a second click is ignored
   try {
     if (action === 'edit') {
       $('input').value = card.prompt;
@@ -275,6 +280,9 @@ async function actSuggestion(id, action) {
     }
   } catch (e) {
     toast(e.message);
+  } finally {
+    ui.pendingSg.delete(id);
+    renderChat();
   }
 }
 
@@ -283,6 +291,8 @@ function renderMiner() {
   const s = ui.sessions.get(ui.active);
   if (!s) {
     $('minerSub').textContent = '';
+    $('minerRefresh').classList.remove('spinning');
+    $('minerRefresh').title = 'Write a fresh summary of this chat';
     $('minerBody').innerHTML = '<div class="mi-body">No session open.</div>';
     return;
   }
@@ -510,7 +520,7 @@ function bind() {
   $('transcript').addEventListener('click', (e) => {
     const b = e.target.closest('[data-sg-act]');
     if (b) {
-      b.disabled = true;
+      b.closest('.sg-btns').querySelectorAll('button').forEach((x) => (x.disabled = true));
       return actSuggestion(b.dataset.sgId, b.dataset.sgAct);
     }
     const o = e.target.closest('[data-open]');
@@ -624,7 +634,14 @@ function connect() {
       flushQueue(s);
       refreshRepos();
     }
-    render();
+    // Rebuilding the transcript loses in-flight clicks, so only do it for the chat on screen.
+    renderList();
+    renderTabs();
+    renderRail();
+    if (s.id === ui.active) {
+      renderChat();
+      renderMiner();
+    }
   });
   es.addEventListener('removed', (e) => {
     ui.sessions.delete(JSON.parse(e.data).id);
