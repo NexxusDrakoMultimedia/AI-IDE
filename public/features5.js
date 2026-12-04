@@ -16,15 +16,17 @@
   /* ---------- installable app and Web Push ---------- */
   const swOk = () => 'serviceWorker' in navigator && window.isSecureContext;
   const pushOk = () => swOk() && 'PushManager' in window && 'Notification' in window;
-  if (swOk()) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  // Kept so the push row can tell a failed registration from one still on its way.
+  const swReg = swOk() ? navigator.serviceWorker.register('/sw.js').catch(() => null) : Promise.resolve(null);
+  const endpointHash = async (e) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(e)))].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
   const b64ToBytes = (b64) => {
     const s = atob(b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4));
     return Uint8Array.from(s, (c) => c.charCodeAt(0));
   };
   async function currentSub() {
     if (!pushOk()) return null;
-    const reg = await navigator.serviceWorker.ready;
-    return reg.pushManager.getSubscription();
+    const reg = await swReg;
+    return reg ? reg.pushManager.getSubscription() : null;
   }
   window.renderPushRow = async function (el) {
     if (!el) return;
@@ -35,13 +37,23 @@
     }
     let info = { subs: [] };
     let mine = null;
+    let mineHash = null;
     try {
-      [info, mine] = await Promise.all([api('push'), currentSub()]);
+      info = await api('push');
     } catch {}
-    const here = mine && info.subs.find((x) => x.endpoint === mine.endpoint);
+    try {
+      mine = await currentSub();
+      mineHash = mine && (await endpointHash(mine.endpoint));
+    } catch {}
+    const reg = await swReg;
+    if (!reg) {
+      el.innerHTML = `${head}<div class="set-control"><span class="muted">The IDE’s service worker did not register in this browser, so push cannot be turned on here. Reload the page to try again.</span></div>`;
+      return;
+    }
+    const here = mineHash && info.subs.find((x) => x.eh === mineHash);
     el.innerHTML = `${head}<div class="set-control push-ctl">
       ${here ? '<button class="set-btn" data-push="off">Turn off for this device</button><button class="set-btn" data-push="test">Send a test</button>' : '<button class="set-btn" data-push="on">Turn on for this device</button>'}
-      ${info.subs.length ? `<div class="push-list">${info.subs.map((x) => `<div class="push-sub"><span>${esc(x.label || 'A device')}${mine && x.endpoint === mine.endpoint ? ' <b>(this one)</b>' : ''}</span><span class="muted">${x.lastError ? `last error: ${esc(x.lastError)}` : ''}</span><button class="mini-btn" data-push-rm="${esc(x.id)}">Remove</button></div>`).join('')}</div>` : ''}</div>`;
+      ${info.subs.length ? `<div class="push-list">${info.subs.map((x) => `<div class="push-sub"><span>${esc(x.label || 'A device')}${mineHash && x.eh === mineHash ? ' <b>(this one)</b>' : ''}</span><span class="muted">${x.lastError ? `last error: ${esc(x.lastError)}` : ''}</span><button class="mini-btn" data-push-rm="${esc(x.id)}">Remove</button></div>`).join('')}</div>` : ''}</div>`;
     el.onclick = async (e) => {
       const b = e.target.closest('[data-push],[data-push-rm]');
       if (!b) return;
@@ -50,7 +62,6 @@
         if (b.dataset.pushRm) await api('push', { body: { action: 'remove', id: b.dataset.pushRm } });
         else if (b.dataset.push === 'on') {
           if ((await Notification.requestPermission()) !== 'granted') throw new Error('Notifications are blocked for this site in the browser settings');
-          const reg = await navigator.serviceWorker.ready;
           const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(info.publicKey) }));
           const ua = navigator.userAgent;
           const label = `${/iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Android/.test(ua) ? 'Android' : /Mac/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Linux'} · ${/Edg\//.test(ua) ? 'Edge' : /Firefox/.test(ua) ? 'Firefox' : /Chrome/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'browser'}`;
@@ -210,18 +221,30 @@
     rec.interimResults = true;
     rec.lang = navigator.language || 'en-US';
     const box = $('input');
-    const start = box.value;
-    const lead = start && !/\s$/.test(start) ? ' ' : '';
+    let start = box.value;
+    let lead = start && !/\s$/.test(start) ? ' ' : '';
     let finals = '';
+    let wrote = box.value; // what dictation last put in the box
+    // You typed or sent while dictating: carry on from what the box holds now.
+    const rebase = () => {
+      if (box.value === wrote) return;
+      start = box.value;
+      lead = start && !/\s$/.test(start) ? ' ' : '';
+      finals = '';
+    };
+    const put = (v) => {
+      box.value = wrote = v;
+      box.dispatchEvent(new Event('input'));
+    };
     rec.onresult = (e) => {
+      rebase();
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const r = e.results[i];
         if (r.isFinal) finals += r[0].transcript;
         else interim += r[0].transcript;
       }
-      box.value = start + lead + finals + interim;
-      box.dispatchEvent(new Event('input'));
+      put(start + lead + finals + interim);
     };
     rec.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('The microphone is blocked for this site in the browser settings');
@@ -230,8 +253,8 @@
     rec.onend = () => {
       f5.rec = null;
       $('micBtn').classList.remove('on');
-      box.value = start + lead + finals;
-      box.dispatchEvent(new Event('input'));
+      if (box.value !== wrote) return; // edited or sent since: leave it alone
+      put(start + lead + finals);
     };
     try {
       rec.start();
@@ -264,8 +287,10 @@
     renderBooks(mode === 'new' ? 'new' : null);
     $('playbookDialog').showModal();
   }
-  function renderBooks(editId) {
-    const sel = $('pbSel').value;
+  function renderBooks(editId, pick) {
+    const sel = pick || $('pbSel').value;
+    // While editing, the picker and its buttons would throw the edit away.
+    for (const id of ['pbSel', 'pbEditBtn', 'pbNew', 'pbDelete']) if ($(id)) $(id).disabled = !!editId;
     $('pbSel').innerHTML = f5.books.map((b) => `<option value="${esc(b.id)}" ${b.id === (editId && editId !== 'new' ? editId : sel) ? 'selected' : ''}>${esc(b.name)}${b.builtIn ? ' (built in)' : ''}</option>`).join('');
     const b = f5.books.find((x) => x.id === $('pbSel').value) || f5.books[0];
     if (editId) {
@@ -309,8 +334,7 @@
       const r = await api('playbooks', { body: { id: f5.editing.id || undefined, name: f5.editing.name, steps: f5.editing.steps } });
       await loadBooks();
       f5.editing = null;
-      $('pbSel').value = r.playbook.id;
-      renderBooks();
+      renderBooks(null, r.playbook.id);
       toast('Saved');
     } catch (e) {
       $('pbError').textContent = e.message;
@@ -414,7 +438,14 @@
     } catch {}
     renderCompare();
     clearTimeout(f5.judgeTimer);
-    if (ui.compareJudge && ui.compareJudge.state === 'running' && $('compareDialog').open) f5.judgeTimer = setTimeout(() => openCompare(group), 4000);
+    const j = ui.compareJudge;
+    if (j && j.state === 'running' && $('compareDialog').open) {
+      // A judge runs for minutes at most; past that, stop asking and offer to run it again.
+      if (Date.now() - (j.at || f5.judgeSince || Date.now()) > 7 * 60e3) {
+        ui.compareJudge = { ...j, state: 'error', error: 'The judge is taking too long. Run it again.' };
+        renderCompare();
+      } else f5.judgeTimer = setTimeout(() => openCompare(group), 4000);
+    }
   };
   const renderCompare2 = renderCompare;
   renderCompare = function () {
@@ -461,6 +492,7 @@
     try {
       const r = await api(`compare/${ui.compareGroup}/judge`, { body: {} });
       ui.compareJudge = r.judge;
+      f5.judgeSince = Date.now();
       renderCompare();
       clearTimeout(f5.judgeTimer);
       f5.judgeTimer = setTimeout(() => openCompare(ui.compareGroup), 4000);
@@ -561,7 +593,7 @@
     $('ruBody').innerHTML = f5.rules
       .map((x, i) => {
         const where = x.kind === 'claudeMd' ? '<option value="project">this repository’s CLAUDE.md</option><option value="user">my CLAUDE.md (every project)</option>' : '<option value="local">this repository, just me (settings.local.json)</option><option value="project">this repository, shared (settings.json)</option><option value="user">every project (my settings)</option>';
-        return `<div class="ru" data-i="${i}"><div class="ru-head"><span class="ru-kind ru-${x.kind}">${label[x.kind]}</span><b>${esc(x.repo || '')}</b><span class="muted">${esc(x.why)}${x.chats && x.chats.length ? ` · chat${x.chats.length === 1 ? '' : 's'} ${x.chats.map((n) => String(n).padStart(4, '0')).join(', ')}` : ''}</span></div>
+        return `<div class="ru" data-key="${esc(x.key)}"><div class="ru-head"><span class="ru-kind ru-${x.kind}">${label[x.kind]}</span><b>${esc(x.repo || '')}</b><span class="muted">${esc(x.why)}${x.chats && x.chats.length ? ` · chat${x.chats.length === 1 ? '' : 's'} ${x.chats.map((n) => String(n).padStart(4, '0')).join(', ')}` : ''}</span></div>
         <input class="ru-text" value="${esc(x.rule || x.line)}" spellcheck="false">
         ${x.examples && x.examples.length ? `<div class="muted small">e.g. ${x.examples.map((e) => `<code>${esc(e)}</code>`).join(' ')}</div>` : x.source ? `<div class="muted small">You wrote: “${esc(x.source)}”</div>` : ''}
         <div class="ru-act"><select class="ru-scope">${where}</select><span class="spacer"></span><button class="wt-btn" data-ru="dismiss">Dismiss</button><button class="wt-btn btn-primary" data-ru="apply">Save</button></div></div>`;
@@ -569,7 +601,9 @@
       .join('');
   }
   async function ruleAct(row, action) {
-    const x = f5.rules[Number(row.dataset.i)];
+    const x = f5.rules.find((y) => y.key === row.dataset.key);
+    if (!x) return;
+    row.querySelectorAll('button').forEach((b) => (b.disabled = true));
     try {
       if (action === 'dismiss') await api('rules', { body: { action: 'dismiss', key: x.key } });
       else {
@@ -577,9 +611,12 @@
         const r = await api('rules', { body: { action: 'apply', key: x.key, kind: x.kind, sid: x.sid, scope: row.querySelector('.ru-scope').value, rule: x.kind === 'claudeMd' ? undefined : text, line: x.kind === 'claudeMd' ? text : undefined } });
         toast(r.saved ? `Saved in ${r.path}` : r.note || 'Already there');
       }
-      f5.rules = f5.rules.filter((y) => y !== x);
-      renderRules();
+      // Only this row goes: the others keep what you typed in them.
+      f5.rules = f5.rules.filter((y) => y.key !== x.key);
+      row.remove();
+      if (!f5.rules.length) renderRules();
     } catch (e) {
+      row.querySelectorAll('button').forEach((b) => (b.disabled = false));
       toast(e.message);
     }
   }
@@ -596,13 +633,15 @@
   async function listShares() {
     const s = ui.sessions.get(f5.shareFor);
     if (!s) return;
+    const ask = (f5.shareAsk = (f5.shareAsk || 0) + 1);
     try {
       const r = await api(`sessions/${s.id}/share`, { body: { action: 'list' } });
+      if (ask !== f5.shareAsk || f5.shareFor !== s.id) return; // another chat's dialog, or a newer list
       $('shList').innerHTML = r.shares.length
-        ? `<h4>Links that work now</h4>${r.shares.map((x) => `<div class="sh-row"><span>${esc(x.label || 'Link')} · until ${new Date(x.exp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}${x.includeDiff ? ' · with changes' : ''} · ${pl(x.views, 'view')}</span><button class="mini-btn" data-sh-revoke="${esc(x.id)}">Revoke</button></div>`).join('')}`
+        ? `<h4>Links that work now</h4>${r.shares.map((x) => `<div class="sh-row"><span>${esc(x.label || 'Link')} · until ${new Date(x.exp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}${x.includeDiff ? ' · with changes' : ''} · ${pl(x.views, 'view')}</span><button class="mini-btn" data-sh-revoke="${esc(x.id)}" data-sh-sid="${esc(s.id)}">Revoke</button></div>`).join('')}`
         : '';
     } catch (e) {
-      $('shList').innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
+      if (ask === f5.shareAsk) $('shList').innerHTML = `<p class="form-error">${esc(e.message)}</p>`;
     }
   }
   async function createShare() {
@@ -683,6 +722,8 @@
     $('later').insertAdjacentHTML('beforebegin', '<button class="compact" id="micBtn" title="Dictate (speak; press again to stop)">🎤</button>');
     $('micBtn').hidden = !SR;
     $('micBtn').onclick = toggleMic;
+    // Sending ends the dictation: what was said so far went with the message.
+    $('send').addEventListener('click', () => f5.rec && f5.rec.stop(), true);
     // Compare: tries and the judge.
     $('cmpGo').onclick = startCompare5;
     $('compareBody').addEventListener('click', (e) => {
@@ -697,7 +738,8 @@
       if (e.target.closest('[data-dn-cancel]')) return e.target.closest('.dn-form').remove();
       const rm = e.target.closest('[data-dn-rm]');
       if (rm)
-        return dnAct({ action: 'remove', id: rm.dataset.dnRm }).then(() => {
+        return dnAct({ action: 'remove', id: rm.dataset.dnRm }).then((r) => {
+          if (!r) return; // not removed: keep showing it
           s.diffNotes = (s.diffNotes || []).filter((n) => n.id !== rm.dataset.dnRm);
           renderReview();
         });
@@ -737,7 +779,7 @@
           $('reviewDialog').close();
         }
       } else if (e.target.closest('[data-dn-clear]') && confirm('Remove every comment?')) {
-        await dnAct({ action: 'clear' });
+        if (!(await dnAct({ action: 'clear' }))) return;
         s.diffNotes = [];
         renderReview();
       }
@@ -834,9 +876,11 @@
       const b = e.target.closest('[data-sh-revoke]');
       if (!b) return;
       try {
-        await api(`sessions/${f5.shareFor}/share`, { body: { action: 'revoke', id: b.dataset.shRevoke } });
+        b.disabled = true;
+        await api(`sessions/${b.dataset.shSid}/share`, { body: { action: 'revoke', id: b.dataset.shRevoke } });
         listShares();
       } catch (x) {
+        b.disabled = false;
         toast(x.message);
       }
     });

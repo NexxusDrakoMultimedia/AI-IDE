@@ -135,13 +135,22 @@ test('alerts: ntfy gets Allow/Deny action buttons only when turned on', () => {
     const acts = alerts.actionLinks(s, a);
     assert.ok(acts.allow.startsWith('https://ide.example.com/act/'));
     const r = alerts.request('https://ntfy.sh/topic', s, a, acts);
-    assert.ok(r.headers.Actions.includes(`http, Allow, ${acts.allow}, method=POST`));
+    assert.ok(r.headers.Actions.includes(`view, Allow…, ${acts.allow}`), 'Allow for a command opens the page that shows it');
+    assert.ok(r.headers.Actions.includes(`http, Deny, ${acts.deny}, method=POST`));
+    assert.ok(r.body.includes('npm run deploy'), 'the exact command, not only the description');
     assert.ok(r.headers.Actions.includes('view, Open,'));
     assert.ok(!r.body.includes(AWS), 'secrets masked');
     const sl = JSON.parse(alerts.request('https://hooks.slack.com/services/x', s, a, acts).body);
     assert.ok(sl.text.includes(acts.deny));
     const push = alerts.pushMessage(s, a, acts);
     assert.deepStrictEqual(push.actions.map((x) => x.action), ['allow', 'deny']);
+    assert.strictEqual(push.actions[0].open, true);
+    assert.ok(/^act\//.test(push.actions[1].url) && push.url.startsWith('./?chat='), 'relative links for the service worker');
+    assert.ok(push.ttl <= 6 * 3600);
+    const rcard = { kind: 'approval', id: 'ap10', tool: 'Read', summary: 'Read a.txt', detail: { kind: 'json', text: '{}' }, state: 'pending' };
+    s.transcript.push(rcard);
+    const racts = alerts.actionLinks(s, { ...a, approvalId: 'ap10' });
+    assert.ok(alerts.request('https://ntfy.sh/topic', s, a, racts).headers.Actions.includes(`http, Allow, ${racts.allow}, method=POST`), 'read-only tools may be one tap');
   } finally {
     config.update({ alertActions: false, publicUrl: '' });
   }
@@ -219,10 +228,13 @@ test('playbooks: save, expand {task}, queue; a "you" gate waits for Resume; step
   const dir = path.join(tmp, 'pb');
   repo(dir);
   const s = store.create({ cwd: dir });
-  const first = playbooks.queue(s, b, 'hello', { send: false });
-  assert.strictEqual(first, 'plain hello');
+  const steps = playbooks.prepare(s, b, 'hello');
+  assert.strictEqual(steps[0].text, 'plain hello');
+  runner.send(s.id, steps[0].text);
+  playbooks.add(s, b, steps.slice(1), { nudge: false });
   assert.deepStrictEqual(followups.list(s).map((f) => [f.kind || 'message', f.when]), [['message', 'you'], ['review', 'turn']]);
-  runner.send(s.id, first);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!s.followupsPaused, 'the "you" gate waits for the first turn to end, not the queueing');
   await done(s);
   await until(() => s.followupsPaused);
   assert.ok(/Waiting for you/.test(s.followupsPaused), s.followupsPaused);
@@ -234,6 +246,7 @@ test('playbooks: save, expand {task}, queue; a "you" gate waits for Resume; step
   await until(() => s.followupsPaused);
   assert.ok(/Second look/.test(s.followupsPaused), s.followupsPaused);
   assert.strictEqual(followups.list(s)[0].kind, 'review', 'a failed step stays at the front');
+  assert.ok(!followups.list(s)[0].running, 'and is no longer marked running');
   playbooks.remove(b.id);
 });
 
@@ -462,12 +475,18 @@ test('HTTP: /act and /share without a login, push, playbooks, report, rules, wai
     const t = actions.mint(s, card);
     const page = await fetch(`${base}/act/${t.allow}`);
     assert.strictEqual(page.status, 200);
-    assert.ok((await page.text()).includes('Allow this request?'));
+    const html = await page.text();
+    assert.ok(html.includes('Allow this request?'));
+    assert.ok(html.includes('<pre>npm run deploy</pre>'), 'the page shows the exact command');
     assert.strictEqual(card.state, 'pending', 'opening the link does not answer');
-    const did = await fetch(`${base}/act/${t.allow}`, { method: 'POST' });
+    const did = await fetch(`${base}/act/${t.allow}`, { method: 'POST', headers: { Accept: 'application/json' } });
     assert.strictEqual(did.status, 200);
+    assert.strictEqual(did.headers.get('access-control-allow-origin'), '*');
+    assert.deepStrictEqual(await did.json(), { ok: true, decision: 'allow' });
     assert.strictEqual(card.state, 'allowed');
-    assert.strictEqual((await fetch(`${base}/act/${t.deny}`, { method: 'POST' })).status, 410, 'both links are spent');
+    const spent = await fetch(`${base}/act/${t.deny}`, { method: 'POST', headers: { Accept: 'application/json' } });
+    assert.strictEqual(spent.status, 410, 'both links are spent');
+    assert.strictEqual((await spent.json()).ok, false);
     await done(s);
     const l = share.create(s, { expires: '1h', includeDiff: true });
     const sp = await fetch(`${base}${l.path}`);
@@ -526,4 +545,32 @@ test('HTTP: /act and /share without a login, push, playbooks, report, rules, wai
   } finally {
     server.close();
   }
+});
+
+/* ---------- review fixes ---------- */
+test('review fixes: no broad allow rules, interrupted judge, push hash, read-only one tap', () => {
+  assert.strictEqual(rules.bashPrefix('git'), null, 'bare git would allow every git command');
+  assert.strictEqual(rules.bashPrefix('python -c "x"'), null);
+  assert.strictEqual(rules.bashPrefix('npm test'), 'npm test');
+  const st = store.load();
+  st.judges = { ...(st.judges || {}), gone: { state: 'running', at: Date.now() - 1000, model: 'x' } };
+  const j = judge.get('gone');
+  assert.strictEqual(j.state, 'error');
+  assert.ok(/interrupted/.test(j.error));
+  assert.strictEqual(webpush.endpointHash('https://push.example/abc').length, 32);
+  assert.strictEqual(actions.confirmFirst({ tool: 'Bash' }), true);
+  assert.strictEqual(actions.confirmFirst({ tool: 'Read' }), false);
+  assert.ok(actions.detailOf({ detail: { kind: 'command', text: `deploy ${AWS}` } }).startsWith('deploy '));
+  assert.ok(!actions.detailOf({ detail: { kind: 'command', text: `deploy ${AWS}` } }).includes(AWS), 'redacted');
+});
+
+test('review fixes: rules never suggest allowing an interpreter', async () => {
+  const dir = path.join(tmp, 'broad');
+  repo(dir);
+  const s = store.create({ cwd: dir, title: 'broad' });
+  for (let i = 0; i < 4; i++) s.transcript.push({ kind: 'approval', id: `b${i}`, tool: 'Bash', ruleHint: 'Bash(node:*)', state: 'allowed', detail: { kind: 'command', text: `node -e ${i}` }, summary: 'x' });
+  for (let i = 0; i < 4; i++) s.transcript.push({ kind: 'approval', id: `c${i}`, tool: 'Bash', ruleHint: 'Bash(ls:*)', state: 'allowed', detail: { kind: 'command', text: `ls ${i}` }, summary: 'x' });
+  const out = (await rules.suggest({ sessions: [s] })).filter((x) => x.kind === 'allow');
+  assert.ok(!out.some((x) => x.rule === 'Bash(node:*)'));
+  assert.ok(out.some((x) => x.rule === 'Bash(ls:*)'));
 });

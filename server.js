@@ -112,6 +112,7 @@ followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: 
 // pull request (titled and described by the model, as the Pull request button does).
 async function playbookStep(s, kind) {
   if (kind === 'review') {
+    if (budgetRefusal()) return { ok: false, reason: budgetRefusal() };
     const r = await review.run(s);
     if (!r) return { ok: false, reason: 'The chat was removed' };
     if (r.verdict === 'blocking') return { ok: false, reason: `The second look found blocking problems: ${P.short(r.summary || '', 200)} Fix them (Send to Claude in the review panel), then Resume.` };
@@ -133,6 +134,7 @@ async function playbookStep(s, kind) {
 // A queue left from before a restart has no turn end or checks run left to send it: pause it
 // with the reason, so the panel offers Resume.
 for (const s of store.sessions()) {
+  followups.clearRunning(s);
   if (followups.list(s).length && !s.followupsPaused) s.followupsPaused = 'The IDE restarted; resume to send';
 }
 review.init({ changed, send: (id, text) => runner.send(id, text) });
@@ -195,7 +197,10 @@ runner.onTurnEnd(async (s, info) => {
     s.transcript.push({ kind: 'shot', image: r.image, url: r.url, size: r.size, at: Date.now(), auto: true });
     store.save();
     changed(s);
-    if (auto.send && !runner.isRunning(s.id) && !followups.list(s).length) runner.send(s.id, shot.message(r, 'This is the preview after your last change.'), { images: [r.image] });
+    // Send only after a turn of yours (not one answering the last screenshot), and not when Claude asked you something.
+    const lastUser = [...s.transcript].reverse().find((t) => t.kind === 'user' && !t.steer);
+    const fromShot = lastUser && /^(This is the preview after your last change\.\n\n)?Here is a screenshot of /.test(lastUser.text || '');
+    if (auto.send && !fromShot && !runner.isRunning(s.id) && !followups.list(s).length && s.status !== 'waiting' && !s.questions && !s.choice && !s.needsApproval) runner.send(s.id, shot.message(r, 'This is the preview after your last change.'), { images: [r.image] });
   } catch (e) {
     s.transcript.push({ kind: 'note', text: `Could not take the automatic screenshot: ${e.message}` });
     changed(s);
@@ -917,9 +922,11 @@ async function api(req, res, url) {
     broadcast('session', s);
     if (book) {
       try {
-        const first = playbooks.queue(s, book, playbook.task, { send: false });
+        // The first message goes out first; the rest wait for its turn to end.
+        const steps = playbooks.prepare(s, book, playbook.task);
+        await startChat(s, steps[0].text);
+        playbooks.add(s, book, steps.slice(1), { nudge: false });
         broadcast('session', s);
-        await startChat(s, first);
       } catch (e) {
         s.transcript.push({ kind: 'warning', title: 'Could not start the playbook', sub: e.message });
         store.save();
@@ -1743,21 +1750,34 @@ async function sessionAction(s, action, body) {
     if (a === 'start') {
       busy();
       if (s.waitFor) throw new Error('This chat has not started yet');
+      // One split at a time: a second one would lose the first one's way back.
+      if (s.split && (s.split.state === 'running' || s.split.state === 'changed')) throw new Error('Undo or dismiss the last split first');
       const mode = split.MODES.includes(body.mode) ? body.mode : 'commits';
       const topics = String(body.topics || '').slice(0, 4000);
       const { base, snap } = await split.prepare(s);
+      const old = s.split;
       s.split = { state: 'running', mode, base, snap, at: Date.now() };
+      try {
+        runner.send(s.id, split.message(s, { mode, base, topics }));
+      } catch (e) {
+        s.split = old;
+        await snapshot.release([snap]).catch(() => {});
+        throw e;
+      }
+      if (old && old.snap) await snapshot.release([old.snap]).catch(() => {});
       store.save();
-      runner.send(s.id, split.message(s, { mode, base, topics }));
       return { split: s.split };
     }
     if (a === 'undo') {
       busy();
       const sp = await split.undo(s);
-      s.transcript.push({ kind: 'note', text: 'Undid the split: the branch and the files are as they were before it.' });
+      s.transcript.push({ kind: 'note', text: `Undid the split: the branch and the files are as they were before it. What was there just before the undo is kept as a git ref under refs/ide/snapshots/${sp.undoSnap && sp.undoSnap.commit ? ` (${sp.undoSnap.commit.slice(0, 12)})` : ''} in case you need it.` });
       return { split: sp };
     }
     if (a === 'dismiss') {
+      if (s.split && s.split.state === 'running') throw new Error('The split is still running');
+      // The snapshot from before the split is no longer needed (the one from before an undo stays).
+      if (s.split && s.split.snap && s.split.state !== 'undone') await snapshot.release([s.split.snap]).catch(() => {});
       delete s.split;
       return { ok: true };
     }
@@ -1780,10 +1800,13 @@ async function sessionAction(s, action, body) {
     if (budgetRefusal()) throw new Error(budgetRefusal());
     const book = playbooks.get(String(body.id || ''));
     // A working chat (or one with a queue) gets every step queued; an idle one starts now.
-    const idle = !runner.isRunning(s.id) && !followups.list(s).length;
-    const first = playbooks.queue(s, book, body.task, { send: !idle });
-    if (idle) runner.send(s.id, first);
-    return { queued: !idle, steps: book.steps.length };
+    const idle = !runner.isRunning(s.id) && s.status !== 'working' && !s.needsApproval && !followups.list(s).length;
+    if (!idle) return playbooks.queue(s, book, body.task), { queued: true, steps: book.steps.length };
+    // Send the first message first (nothing is queued if it fails), then the rest.
+    const steps = playbooks.prepare(s, book, body.task);
+    runner.send(s.id, steps[0].text);
+    playbooks.add(s, book, steps.slice(1), { nudge: false });
+    return { queued: false, steps: book.steps.length };
   }
   if (action === 'batch') {
     if (a === 'start') return batch.startNow(s), { ok: true };

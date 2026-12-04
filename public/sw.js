@@ -45,12 +45,18 @@ self.addEventListener('notificationclick', (e) => {
   n.close();
   const act = (d.actions || []).find((a) => a.action === e.action);
   if (act && act.url) {
-    // Allow or Deny: the action link answers on a POST (it may be on the IDE's public address,
-    // another origin, so no-cors; the result shows in the IDE).
+    const actUrl = new URL(act.url, self.location.href).href;
+    // Allow for a command or a change: open the page that shows it exactly, with its button.
+    if (act.open) {
+      e.waitUntil(self.clients.openWindow(actUrl));
+      return;
+    }
+    // Deny (or Allow for a read-only tool): answer at once, and say whether it worked.
+    const say = (title, body) => self.registration.showNotification(title, { body, tag: n.tag, icon: 'icon-192.png' });
     e.waitUntil(
-      fetch(act.url, { method: 'POST', mode: 'no-cors', credentials: 'omit' })
-        .then(() => self.registration.showNotification(act.action === 'allow' ? 'Allowed' : 'Denied', { body: n.body, tag: n.tag, icon: 'icon-192.png' }))
-        .catch(() => self.registration.showNotification('Not sent', { body: 'The IDE could not be reached. Open it to answer.', tag: n.tag, icon: 'icon-192.png' }))
+      fetch(actUrl, { method: 'POST', mode: 'cors', credentials: 'omit', headers: { Accept: 'application/json' } })
+        .then((r) => r.json().catch(() => ({})).then((j) => (r.ok && j.ok !== false ? say(act.action === 'allow' ? 'Allowed' : 'Denied', n.body) : say('Not done', j.error || `The IDE answered ${r.status}. Open it to answer.`))))
+        .catch(() => say('Not sent', 'The IDE could not be reached. Open it to answer.'))
     );
     return;
   }
