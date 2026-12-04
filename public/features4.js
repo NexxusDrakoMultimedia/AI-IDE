@@ -385,7 +385,12 @@
     const q = new URLSearchParams({ cwd: $('isCwd').value.trim(), q: $('isQ').value.trim(), label: $('isLabel').value.trim() });
     if (!q.get('cwd')) q.delete('cwd');
     // Picks belong to one repository: a search in another folder starts over.
-    if (f4.issues.cwd !== q.get('cwd')) f4.issues.sel = new Set();
+    if (f4.issues.cwd !== q.get('cwd')) {
+      f4.issues.sel = new Set();
+      f4.issues.list = [];
+      renderIssues();
+      $('isList').innerHTML = '<p class="muted pad">Loading issues…</p>';
+    }
     f4.issues.cwd = q.get('cwd');
     try {
       f4.issues.list = (await api(`issues?${q}`)).issues;
@@ -404,6 +409,8 @@
     $('isGo').disabled = !sel.size;
   }
   async function startIssues() {
+    // The picks were made in the folder last searched: an edited folder needs a new search.
+    if (($('isCwd').value.trim() || null) !== f4.issues.cwd) return ($('isError').textContent = 'The folder changed: search it first, then pick its issues');
     $('isGo').disabled = true;
     try {
       const r = await api('issues/start', {

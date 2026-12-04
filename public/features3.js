@@ -543,6 +543,7 @@ async function stopEverything() {
     if (r.approvals) bits.push(`expired ${plural(r.approvals, 'approval')}`);
     if (r.schedulesPaused) bits.push(`paused ${plural(r.scheduled, 'scheduled chat')} (turn it back on in Settings → Workspace)`);
     if (r.held.length) bits.push(`held ${plural(r.held.length, 'queued chat')}`);
+    if (r.followupsPaused && r.followupsPaused.length) bits.push(`paused the follow-ups of ${r.followupsPaused.map((x) => num(x)).join(', ')} (resume each from its chat)`);
     if (r.grantsCleared) bits.push(`forgot remembered choices in ${plural(r.grantsCleared, 'chat')}`);
     showLog('Stopped everything', `<p>${esc(bits.join('; '))}.</p>${r.held.length ? '<menu class="inline"><button type="button" data-batch-resume>Resume the queued chats</button></menu>' : ''}`);
   } catch (e) {

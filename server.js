@@ -1133,7 +1133,13 @@ async function stopEverything({ clearGrants = false } = {}) {
   // Hold the batches first, so a stopped turn does not start the next queued task.
   const held = batch.holdAll().map((s) => ({ id: s.id, number: s.number, title: s.title }));
   // And pause queued follow-ups, so a stopped turn does not send the next one.
-  for (const s of store.sessions()) if (followups.list(s).length && !s.followupsPaused) s.followupsPaused = note;
+  const fupsPaused = [];
+  for (const s of store.sessions()) {
+    if (followups.list(s).length && !s.followupsPaused) {
+      s.followupsPaused = note;
+      fupsPaused.push(s);
+    }
+  }
   store.save();
   const ids = runner.stopAll({ note });
   const stopped = ids.map((id) => store.get(id)).filter(Boolean).map((s) => ({ id: s.id, number: s.number, title: s.title }));
@@ -1174,8 +1180,9 @@ async function stopEverything({ clearGrants = false } = {}) {
     }
   }
   store.save();
-  for (const s of store.sessions()) if (other.some((o) => o.id === s.id)) broadcast('session', s);
-  return { stopped, other, approvals, schedulesPaused, scheduled, held, grantsCleared };
+  for (const s of store.sessions()) if (other.some((o) => o.id === s.id) || fupsPaused.includes(s)) broadcast('session', s);
+  const followupsPaused = fupsPaused.map((s) => ({ id: s.id, number: s.number, title: s.title }));
+  return { stopped, other, approvals, schedulesPaused, scheduled, held, grantsCleared, followupsPaused };
 }
 
 // Several tasks as separate chats, a few working at a time.

@@ -117,9 +117,11 @@ test('protect: gitignore-style patterns, absolute rules, ask or deny per turn', 
   assert.strictEqual(protect.clean('//server/x'), null);
   assert.strictEqual(protect.clean('/C:/x'), null);
   assert.deepStrictEqual(m(['migrations/1.sql', 'db/migrations/1.sql'], ['/migrations']), ['migrations/1.sql'], 'leading slash: only at the top');
-  assert.deepStrictEqual(m(['src/a.js', 'packages/web/src/a.js'], ['src/**']), ['src/a.js'], 'dir/** is anchored');
+  assert.deepStrictEqual(m(['src/a.js', 'packages/web/src/a.js'], ['src/**']), ['src/a.js', 'packages/web/src/a.js'], 'one name/**: any depth, so .claude/** covers nested ones');
+  assert.deepStrictEqual(m(['src/a.js', 'packages/web/src/a.js'], ['/src/**']), ['src/a.js'], 'a leading slash anchors');
+  assert.deepStrictEqual(m(['a/b/c', 'x/a/b/c'], ['a/b/**']), ['a/b/c'], 'a slash in the middle anchors');
   assert.strictEqual(protect.absRule('/r', '/migrations/'), 'Edit(//r/migrations/**)');
-  assert.strictEqual(protect.absRule('/r', 'src/**'), 'Edit(//r/src/**)');
+  assert.strictEqual(protect.absRule('/r', 'src/**'), 'Edit(//r/**/src/**)');
   assert.strictEqual(protect.clean('C:/x'), null);
   assert.strictEqual(protect.clean('a(b)'), null, 'no parentheses: they would end the rule');
   assert.strictEqual(protect.clean('.\\src\\x'), 'src/x');
@@ -138,6 +140,8 @@ test('protect: gitignore-style patterns, absolute rules, ask or deny per turn', 
   const ask = protect.rulesFor(dir);
   const top = protect.tops(dir).top;
   assert.ok(ask.ask.includes(protect.absRule(top, 'infra/**')));
+  // A plain name also covers what is inside a folder by that name, at any depth.
+  assert.ok(ask.ask.includes(protect.absRule(top, 'CLAUDE.md')) && ask.ask.includes(`Edit(/${top.replace(/\\/g, '/').replace(/^([a-z]):/i, (m, d) => `/${d.toLowerCase()}`)}/**/CLAUDE.md/**)`));
   assert.ok(protect.rulesFor(dir, { unattended: true }).deny.length);
   assert.strictEqual(protect.rulesFor(path.join(tmp, 'nowhere')), null);
 });
@@ -320,6 +324,21 @@ test('follow-ups: an old watchdog card the user moved past does not pause the qu
   followups.clear(s);
 });
 
+test('checks: Run while a run is going runs again when it ends, even with auto off', { skip: !require('../lib/platform').bash() && 'needs bash for the checks command' }, async () => {
+  const checks = require('../lib/checks');
+  const dir = path.join(tmp, 'rerun');
+  repo(dir);
+  const s = store.create({ cwd: dir });
+  const main = await repoconf.mainTop(dir);
+  repoconf.update(main, { checks: { command: 'echo run >> runs.log; sleep 0.3', auto: false } });
+  checks.request(s);
+  await until(() => checks.isRunning(s.id) && fs.existsSync(path.join(dir, 'runs.log')));
+  checks.request(s); // asked again while it runs
+  await until(() => !checks.isRunning(s.id) && fs.readFileSync(path.join(dir, 'runs.log'), 'utf8').split('\n').filter(Boolean).length === 2, 15000);
+  await until(() => !checks.isRunning(s.id));
+  repoconf.update(main, { checks: { command: '', auto: false } });
+});
+
 test('follow-ups after the checks: sent once they pass, paused when they fail', { skip: !require('../lib/platform').bash() && 'needs bash for the checks command' }, async () => {
   const dir = path.join(tmp, 'fupchecks');
   repo(dir);
@@ -472,6 +491,7 @@ test('issues: list and view through gh; the first message quotes the issue', { s
   const lm = issues.message(long, { prefix: 'p'.repeat(30_000) });
   assert.ok(lm.length < 20_000, String(lm.length));
   assert.ok(lm.includes('@u9:') && lm.includes('</comments>'));
+  assert.ok(issues.message({ ...long, labels: Array.from({ length: 200 }, (_, k) => `label-${k}`.padEnd(50, 'x')) }, { prefix: 'p'.repeat(30_000) }).length < 20_000, 'labels are capped too');
   await assert.rejects(issues.view(dir, 404), /Could not resolve/);
   await assert.rejects(issues.view(dir, 'x'), /not an issue number/);
 });
@@ -577,6 +597,7 @@ test('HTTP: presence, digest, seen, follow-ups, handoff, persona, review, protec
     // Stop everything pauses the queue: the stopped turn does not send the next follow-up.
     const sa = await post('stop-all', {});
     assert.strictEqual(sa.status, 200);
+    assert.ok(sa.body.followupsPaused.some((x) => x.id === to.id));
     await done(to);
     await new Promise((r) => setTimeout(r, 300));
     assert.strictEqual(to.followupsPaused, 'Stopped by Stop everything');
