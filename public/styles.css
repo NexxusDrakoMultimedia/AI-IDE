@@ -862,3 +862,4 @@ tr.rp-all td { font-weight: 600; }
 .push-list { font-size: 12px; width: 100%; }
 .push-sub { display: flex; gap: 8px; align-items: center; padding: 2px 0; }
 .push-sub .muted { flex: 1; }
+#rpDays { width: auto; flex: 0 0 auto; margin-left: 10px; }
