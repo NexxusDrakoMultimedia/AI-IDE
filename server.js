@@ -6,9 +6,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
 const store = require('./lib/store');
 const runner = require('./lib/runner');
+const insights = require('./lib/insights');
+const suggest = require('./lib/suggest');
+const { repoInfo } = require('./lib/git');
 
 const PORT = Number(process.env.PORT || 4317);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -22,6 +24,8 @@ function broadcast(type, data) {
   for (const res of clients) res.write(msg);
 }
 runner.onChange((s) => broadcast('session', s));
+insights.onChange((s) => broadcast('session', s));
+suggest.onChange((s) => broadcast('session', s));
 
 function json(res, code, body) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -45,37 +49,18 @@ function readBody(req) {
   });
 }
 
-function git(cwd, args) {
-  return new Promise((resolve) =>
-    execFile('git', args, { cwd, timeout: 4000 }, (err, out) => resolve(err ? null : out.trim()))
-  );
-}
-
 // Live git state for every repo the sessions run in, merged over the stored demo repos.
 async function repos() {
   const st = store.load();
   const byName = new Map((st.repos || []).map((r) => [r.name, { ...r }]));
   const dirs = [...new Set(store.sessions().map((s) => s.cwd).filter((d) => d && fs.existsSync(d)))];
+  const seen = new Set();
   for (const dir of dirs) {
-    const top = await git(dir, ['rev-parse', '--show-toplevel']);
-    if (!top) continue;
-    const [log, status, count, ahead] = await Promise.all([
-      git(top, ['log', '-1', '--format=%s%x1f%ct']),
-      git(top, ['status', '--porcelain']),
-      git(top, ['rev-list', '--count', 'HEAD']),
-      git(top, ['rev-list', '--count', '@{u}..HEAD']),
-    ]);
-    if (!log) continue;
-    const [summary, ts] = log.split('\x1f');
-    byName.set(path.basename(top), {
-      name: path.basename(top),
-      build: Number(count) || 0,
-      summary,
-      lastCommit: Number(ts) * 1000,
-      pushed: ahead === '0',
-      uncommitted: status ? status.split('\n').map((l) => l.slice(3)) : [],
-      live: true,
-    });
+    const info = await repoInfo(dir);
+    if (!info || seen.has(info.top) || !info.lastCommit) continue;
+    seen.add(info.top);
+    delete info.top;
+    byName.set(info.name, info);
   }
   return [...byName.values()].sort((a, b) => b.lastCommit - a.lastCommit);
 }
@@ -151,6 +136,14 @@ async function api(req, res, url) {
           runner.send(s.id, String(body.text));
         } else if (action === 'stop') runner.stop(s.id);
         else if (action === 'compact') runner.send(s.id, '/compact');
+        else if (action === 'suggestion') {
+          const r = await suggest.act(s, String(body.id || ''), String(body.action || ''), { stopTurn: body.stopTurn });
+          if (r.session) broadcast('session', r.session);
+          return json(res, 200, { ok: true, session: r.session ? { id: r.session.id } : null });
+        } else if (action === 'insights') {
+          insights.generate(s.id);
+          return json(res, 202, { ok: true, model: insights.MODEL });
+        }
         else if (action === 'patch') {
           const allowed = ['title', 'pinned', 'icon', 'status', 'cwd'];
           const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
@@ -199,6 +192,7 @@ if (require.main === module) {
   });
   const shutdown = () => {
     runner.stopAll();
+    insights.stopAll();
     store.save(true);
     process.exit(0);
   };

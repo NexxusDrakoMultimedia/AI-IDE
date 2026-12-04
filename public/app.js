@@ -172,7 +172,7 @@ function renderChat() {
     <div class="chat-title"><span>${esc(s.icon)}</span><span class="grow">${num(s)}: ${esc(s.title)} · ${esc(s.repo)}</span>
       ${working ? '<button class="stop-btn" id="stopBtn">Stop esc</button>' : ''}</div>
     <div class="chat-meta">${esc(s.repo)} · session ${num(s)}${s.model ? ' · ' + esc(s.model) : ''}</div>
-    <div class="chat-meta">Context: ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)}) &nbsp; Cache: ${kTok(s.context.cacheReused || 0)} reused · ${kSmall(s.context.fresh || 0)} new · ${kSmall(s.context.out || 0)} out &nbsp; ${working ? 'Active now · cache warm' : 'Idle ' + dur(Date.now() - s.lastActivity)}${s.cost ? ` · $${s.cost.toFixed(2)}` : ''}</div>`;
+    <div class="chat-meta">Context: ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)}) &nbsp; Cache: ${kTok(s.context.cacheReused || 0)} reused · ${kSmall(s.context.fresh || 0)} new · ${kSmall(s.context.out || 0)} out &nbsp; ${working ? 'Active now · cache warm' : 'Idle ' + dur(Date.now() - s.lastActivity)}${s.cost ? ` · est. $${s.cost.toFixed(2)}` : ''}</div>`;
 
   const users = s.transcript.map((t, i) => [t, i]).filter(([t]) => t.kind === 'user');
   const last = users[users.length - 1];
@@ -181,7 +181,9 @@ function renderChat() {
 
   const box = $('transcript');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+  const openMore = new Set([...box.querySelectorAll('.sg[data-sg] .sg-more[open]')].map((d) => d.closest('.sg').dataset.sg));
   box.innerHTML = s.transcript.map(item).join('');
+  openMore.forEach((id) => box.querySelector(`.sg[data-sg="${id}"] .sg-more`)?.setAttribute('open', ''));
   if (atBottom || ui.stick) box.scrollTop = box.scrollHeight;
   ui.stick = false;
 
@@ -210,8 +212,69 @@ function item(t, i) {
       return `<div class="t-note">${esc(t.text)}</div>`;
     case 'thinking':
       return `<div class="t-thinking"><i></i>Thinking</div>`;
+    case 'suggestion':
+      return suggestionCard(t);
     default:
       return '';
+  }
+}
+
+/* ---------- suggestion cards ---------- */
+const SUGGEST = {
+  new_topic: { icon: '🔀', label: 'New topic', yes: 'Open it in a new chat', yesSub: (t, s) => `in ${esc((t.brief && t.brief.repo && t.brief.repo.name) || s.repo)}, with what it needs from here`, no: 'Keep it here', noSub: 'Claude carries on in this chat' },
+  claude_md: { icon: '📝', label: 'Save to CLAUDE.md', yes: 'Add it', yesSub: () => 'Claude edits CLAUDE.md in this chat', no: 'Not now', noSub: 'Dismiss this suggestion' },
+  follow_up: { icon: '🧵', label: 'Loose end', yes: 'Start it in a new chat', yesSub: () => 'with the brief below', no: 'Leave it', noSub: 'Dismiss this suggestion' },
+  next_step: { icon: '➡️', label: 'Next step', yes: 'Send it', yesSub: () => 'to Claude in this chat', no: 'Edit first', noSub: 'Put it in the message box', edit: true },
+  compact: { icon: '🗜', label: 'Context', yes: 'Compact now', yesSub: () => 'summarize and free room', no: 'Later', noSub: 'Keep the full history' },
+};
+function briefHtml(b) {
+  const rows = [];
+  if (b.justHappened) rows.push(`<li><b>Just happened:</b> ${esc(b.justHappened)}</li>`);
+  if (b.carry && b.carry.length) rows.push(`<li><b>Worth carrying over:</b> ${b.carry.map((c) => `<code>${esc(c)}</code>`).join(', ')}</li>`);
+  if (b.repo) rows.push(`<li><b>Repo:</b> ${esc(b.repo.name)}, Build ${b.repo.build}, ${b.repo.uncommitted ? `${b.repo.uncommitted} uncommitted` : 'clean'}</li>`);
+  if (b.leftBehind) rows.push(`<li><b>Left behind there:</b> ${esc(b.leftBehind)}; not carried over</li>`);
+  return `<div class="sg-brief"><p><b>Picking up from session ${String(b.from.number).padStart(4, '0')}</b> (${esc(b.from.title)}). <b>Your ask:</b> “${esc(b.ask)}”</p>${rows.length ? `<ul>${rows.join('')}</ul>` : ''}</div>`;
+}
+function suggestionCard(t) {
+  const k = SUGGEST[t.type];
+  const s = ui.sessions.get(ui.active);
+  if (!k || !s) return '';
+  if (t.state !== 'open') {
+    let msg = { accepted: 'Accepted', dismissed: t.type === 'new_topic' ? 'Kept here' : 'Dismissed', expired: 'Replaced by newer suggestions' }[t.state] || t.state;
+    if (t.movedTo) msg = `${t.type === 'new_topic' ? 'Moved to' : 'Started in'} <a href="#" data-open="${t.movedTo.id}">${String(t.movedTo.number).padStart(4, '0')} →</a>`;
+    return `<div class="sg-done sg-${t.type}">${k.icon} ${esc(k.label)} · ${esc(t.title)} · ${msg}</div>`;
+  }
+  const extra = t.type === 'new_topic' && t.brief
+    ? `<details class="sg-more"><summary>What the new chat gets</summary>${briefHtml(t.brief)}</details>`
+    : t.prompt ? `<details class="sg-more" ${t.type === 'follow_up' ? '' : ''}><summary>${t.type === 'follow_up' ? 'What the new chat gets' : 'What will be sent'}</summary><div class="sg-brief"><p>${md(t.prompt)}</p></div></details>` : '';
+  return `<div class="sg sg-${t.type}" data-sg="${t.id}">
+    <div class="sg-kind">${k.icon} ${esc(k.label.toUpperCase())}</div>
+    ${t.type === 'new_topic' ? `<div class="sg-sub">This chat: ${esc(s.title)} · ${esc(s.repo)}</div>` : ''}
+    <div class="sg-title">${esc(t.title)}</div>
+    ${t.detail ? `<div class="sg-detail">${esc(t.detail)}</div>` : ''}
+    <div class="sg-btns">
+      <button class="sg-yes" data-sg-act="accept" data-sg-id="${t.id}"><b>${esc(k.yes)}</b><span>${k.yesSub(t, s)}</span></button>
+      <button class="sg-no" data-sg-act="${k.edit ? 'edit' : 'dismiss'}" data-sg-id="${t.id}"><b>${esc(k.no)}</b><span>${esc(k.noSub)}</span></button>
+    </div>${extra}</div>`;
+}
+async function actSuggestion(id, action) {
+  const s = ui.sessions.get(ui.active);
+  if (!s) return;
+  const card = s.transcript.find((t) => t.id === id);
+  try {
+    if (action === 'edit') {
+      $('input').value = card.prompt;
+      $('input').dispatchEvent(new Event('input'));
+      $('input').focus();
+      action = 'dismiss';
+    }
+    const r = await api(`sessions/${s.id}/suggestion`, { body: { id, action } });
+    if (r.session) {
+      await new Promise((ok) => setTimeout(ok, 150));
+      open(r.session.id);
+    }
+  } catch (e) {
+    toast(e.message);
   }
 }
 
@@ -224,20 +287,37 @@ function renderMiner() {
     return;
   }
   const users = s.transcript.filter((t) => t.kind === 'user');
-  const todo = users.filter((u) => !u.done).length;
-  $('minerSub').textContent = `This session · ${users.length} turn${users.length === 1 ? '' : 's'} · ${s.insights.filter((x) => !x.done).length + todo} to do`;
+  const cards = s.insights || [];
+  const todo = cards.filter((c) => (c.doable ?? 'done' in c) && !c.done).length;
+  const mining = s.insightsState === 'mining';
+  const stale = cards.length && s.insightsTurns && users.length > s.insightsTurns;
+  $('minerSub').textContent = `This session · ${users.length} turn${users.length === 1 ? '' : 's'} · ${todo} to do`;
+  $('minerRefresh').classList.toggle('spinning', mining);
+  $('minerRefresh').title = mining ? 'Writing the summary…' : 'Write a fresh summary of this chat';
+
   const first = users[0];
   let html = first ? `<div class="mi-time">${clock(first.at)}</div><div class="mi-quote" title="Click to expand">“${esc(first.text)}”</div>` : '';
-  const cards = s.insights.length
-    ? s.insights
-    : users.slice(1).map((u, i) => ({ dot: u.done ? 'green' : 'orange', title: `Ask ${i + 2}`, body: u.text.length > 110 ? u.text.slice(0, 108) + '…' : u.text, done: u.done }));
+  if (mining) html += `<div class="mi-status"><i></i>${cards.length ? 'Updating' : 'Writing'} the summary…</div>`;
+  else if (s.insightsState === 'error') html += `<div class="mi-status err">Could not write the summary: ${esc(s.insightsError)} <button class="mi-retry" data-mine>Try again</button></div>`;
+  else if (stale) html += `<div class="mi-status">Summary covers ${s.insightsTurns} of ${users.length} turns. <button class="mi-retry" data-mine>Update</button></div>`;
   html += cards
     .map(
       (c) => `<div class="mi-card"><div class="mi-title"><span class="mi-dot ${c.dot}"></span><span>${esc(c.title)}${c.done ? '<span class="badge-done">DONE</span>' : ''}</span></div>
       <div class="mi-body ${c.done && /^Done/.test(c.body) ? 'done' : ''}">${esc(c.body)}</div></div>`
     )
     .join('');
-  $('minerBody').innerHTML = html || '<div class="mi-body">Send a message to start mining.</div>';
+  if (!cards.length && !mining && s.insightsState !== 'error') {
+    html += users.length
+      ? `<div class="mi-body">No summary yet. <button class="mi-retry" data-mine>Write one</button></div>`
+      : '<div class="mi-body">Send a message to start mining.</div>';
+  }
+  if (s.insightsAt && !mining) html += `<div class="mi-foot">Written ${clock(s.insightsAt)}${s.insightsCost ? ` · est. $${s.insightsCost.toFixed(2)} so far` : ''}</div>`;
+  $('minerBody').innerHTML = html;
+}
+function mine() {
+  const s = ui.sessions.get(ui.active);
+  if (!s || s.insightsState === 'mining') return;
+  api(`sessions/${s.id}/insights`, { body: {} }).catch((e) => toast(e.message));
 }
 
 /* ---------- render: right rail ---------- */
@@ -427,13 +507,28 @@ function bind() {
   $('send').onclick = send;
   $('compact').onclick = () => ui.active && api(`sessions/${ui.active}/compact`, { body: {} }).catch((e) => toast(e.message));
   $('chatHead').addEventListener('click', (e) => e.target.id === 'stopBtn' && api(`sessions/${ui.active}/stop`, { body: {} }));
+  $('transcript').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-sg-act]');
+    if (b) {
+      b.disabled = true;
+      return actSuggestion(b.dataset.sgId, b.dataset.sgAct);
+    }
+    const o = e.target.closest('[data-open]');
+    if (o) {
+      e.preventDefault();
+      open(o.dataset.open);
+    }
+  });
   $('asked').addEventListener('click', (e) => {
     const j = e.target.closest('[data-jump]');
     if (j) $('t' + j.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
-  $('minerBody').addEventListener('click', (e) => e.target.classList.contains('mi-quote') && e.target.classList.toggle('open'));
+  $('minerBody').addEventListener('click', (e) => {
+    if (e.target.classList.contains('mi-quote')) e.target.classList.toggle('open');
+    if (e.target.dataset.mine !== undefined) mine();
+  });
   $('minerCollapse').onclick = () => document.querySelector('.ide').classList.add('miner-hidden');
-  $('minerRefresh').onclick = renderMiner;
+  $('minerRefresh').onclick = mine;
   $('rail').addEventListener('click', async (e) => {
     const t = e.target.closest('[data-choice],[data-decline],[data-repo],[data-id]');
     if (!t) return;
