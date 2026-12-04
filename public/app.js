@@ -66,13 +66,14 @@ async function api(path, opts = {}) {
 
 /* ---------- grouping ---------- */
 function groupOf(s, now = Date.now()) {
-  if (s.needsApproval) return 'waiting'; // even archived: it is blocked on you
+  const snoozed = s.snoozedUntil && s.snoozedUntil > now; // set from the triage inbox
+  if (s.needsApproval && !snoozed) return 'waiting'; // even archived: it is blocked on you
   if (s.archived) return 'archived';
   if (s.status === 'closed') return now - (s.closedAt || s.lastActivity) < ui.settings.closedHours * 3600e3 ? 'closed' : null;
   if (s.pinned) return 'pinned';
-  if (s.needsApproval) return 'waiting';
+  if (s.needsApproval && !snoozed) return 'waiting';
   if (s.status === 'working') return 'active';
-  if (s.status === 'waiting' && now - s.lastActivity < 24 * 3600e3) return 'waiting';
+  if (s.status === 'waiting' && !snoozed && now - s.lastActivity < 24 * 3600e3) return 'waiting';
   if (now - s.lastActivity > ui.settings.staleHours * 3600e3) return 'stale';
   return 'chats';
 }
@@ -141,7 +142,7 @@ function row(s, group, now) {
   const dot = s.status === 'ready' && group !== 'stale' ? 'ready' : s.status;
   return `<div class="row ${blink ? 'blink' : ''} ${sel}" data-id="${s.id}" title="${esc(s.title)}">
     <span class="sdot ${dot}"></span><span class="ico">${esc(s.icon)}</span>
-    <div class="meta"><div class="name">${highlight(s.title)}${tagChips(s)}</div><div class="sub">${subline(s)}</div></div>
+    <div class="meta"><div class="name">${highlight(s.title)}${tagChips(s)}${rowBadges(s)}</div><div class="sub">${subline(s)}</div></div>
     <span class="age" data-since="${s.createdAt}">${dur(now - s.createdAt)}</span></div>`;
 }
 function childRow(s, now) {
@@ -231,7 +232,8 @@ function worktreeBar(s) {
   const busy = s.status === 'working' ? 'disabled title="Wait for the turn to end"' : '';
   return `<div class="wt-bar">🌿 Own worktree · <code>${esc(w.branch)}</code>${w.baseBranch ? ` from <code>${esc(w.baseBranch)}</code>` : ''} · <span>${esc(bits)}</span>
     <span class="grow"></span>
-    ${w.baseBranch ? `<button class="wt-btn" data-wt="merge" ${busy} ${st && st.ahead && !st.uncommitted ? '' : 'disabled'}>Merge into ${esc(w.baseBranch)}</button>` : ''}
+    ${syncBits(s, st, busy)}
+    ${w.baseBranch ? `<button class="wt-btn" data-wt="merge" ${busy} ${st && st.ahead && !st.uncommitted && !(st.sync && st.sync.merging) ? '' : 'disabled'}>Merge into ${esc(w.baseBranch)}</button>` : ''}
     <button class="wt-btn" data-wt="remove" ${busy}>Remove worktree…</button></div>`;
 }
 async function refreshWorktree(s) {
@@ -258,12 +260,14 @@ async function worktreeAction(act) {
     body.force = !!st.uncommitted;
   }
   try {
-    const r = await api(`sessions/${s.id}/worktree`, { body });
+    const r = await mergeWithGates(s, body);
+    if (!r) return renderChat();
     ui.wt.set(s.id, r);
     toast(act === 'merge' ? `Merged into ${w.baseBranch}` : 'Worktree removed');
     refreshRepos();
   } catch (e) {
-    toast(e.message);
+    if (e.code === 'conflict' && confirm(`${e.message}\n\nSync now and ask Claude to resolve the conflicts in the worktree?`)) syncAction(s, 'resolve');
+    else toast(e.message);
   }
   renderChat();
 }
@@ -286,10 +290,10 @@ function item(t, i) {
       return `<details class="t-steps"><summary><span class="chev">⌄</span><span class="ok">✓</span>${t.count} hook${t.count === 1 ? '' : 's'} · ${esc(t.names.join(', '))}${t.at ? ' · ' + clock(t.at) : ''}</summary><ul><li>Show ${t.count} hooks</li>${t.names.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>`;
     case 'diff': {
       const lines = t.lines.map((l) => `<span class="${l.sign === '+' ? 'add' : 'del'}">${l.sign}  ${esc(l.text)}</span>`).join('');
-      return `<div class="t-diff"><span class="file">Changed <a href="#" data-file="${esc(t.file)}" title="Open in the file viewer">${esc(t.file)}</a> ⧉</span><pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
+      return `<div class="t-diff"><span class="file">Changed <a href="#" data-file="${esc(t.file)}" title="Open in the file viewer">${esc(t.file)}</a> ⧉</span>${secretBadge(t)}<pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
     }
     case 'warning':
-      return `<div class="t-warning"><b>⚠ ${esc(t.title)}</b>${t.sub ? `<div>${esc(t.sub)}</div>` : ''}</div>`;
+      return `<div class="t-warning"><b>⚠ ${esc(t.title)}</b>${t.sub ? `<div>${esc(t.sub)}</div>` : ''}${/was not found|Could not start/.test(t.sub || '') ? '<button class="mini-btn" data-doctor>Run the setup check</button>' : ''}</div>`;
     case 'note':
       return `<div class="t-note">${esc(t.text)}</div>`;
     case 'thinking':
@@ -297,7 +301,7 @@ function item(t, i) {
     case 'suggestion':
       return suggestionCard(t);
     default:
-      return '';
+      return itemExtra(t, i);
   }
 }
 
@@ -529,7 +533,8 @@ async function gitAction(act, repoPath, btn) {
   try {
     if (act === 'push') {
       if (!confirm(`Push ${repo && repo.branch ? repo.branch : 'this branch'} of ${name} to its remote?`)) return;
-      const r = await api('git/push', { body: { path: repoPath } });
+      const r = await pushWithScan(repoPath);
+      if (!r) return;
       toast(`Pushed ${r.branch} to ${r.remote}`);
     }
     if (act === 'pr') {
@@ -542,7 +547,10 @@ async function gitAction(act, repoPath, btn) {
             if (w) w.close();
             return;
           }
-          await api('git/push', { body: { path: repoPath } });
+          if (!(await pushWithScan(repoPath))) {
+            if (w) w.close();
+            return;
+          }
         }
         if (w) {
           w.opener = null;
@@ -726,6 +734,7 @@ function paletteCommands() {
       { label: `Open a pull request · ${r.name}`, run: () => gitAction('pr', repo) },
     );
   }
+  cmds.push(...paletteExtras(s));
   return cmds.map((c) => ({ ...c, kind: 'cmd' }));
 }
 function openPalette() {
@@ -1201,7 +1210,8 @@ function bind() {
     e.preventDefault();
     $('commitGo').disabled = true;
     try {
-      const r = await api('git/commit', { body: { path: $('commitForm').dataset.path, message: $('commitMsg').value } });
+      const r = await commitWithScan($('commitForm').dataset.path, $('commitMsg').value);
+      if (!r) return;
       $('commitDialog').close();
       toast(`Committed ${r.commit}`);
       refreshRepos();
@@ -1219,8 +1229,10 @@ function bind() {
     $('newWorktree').checked = !!ui.settings.worktreeDefault;
     $('newError').textContent = '';
     dlg.showModal();
+    loadRecentFolders();
   };
   $('newSession').onclick = newSession;
+  window.openNewChat = newSession;
   $('emptyNew').onclick = newSession;
   $('newForm').addEventListener('submit', async (e) => {
     if (e.submitter && e.submitter.value === 'cancel') return;
@@ -1229,6 +1241,7 @@ function bind() {
     const body = Object.fromEntries([...f.entries()].filter(([, v]) => String(v).trim()));
     body.pinned = f.get('pinned') === 'on';
     body.worktree = f.get('worktree') === 'on';
+    body.unattended = f.get('unattended') === 'on';
     try {
       const s = await api('sessions', { body });
       ui.sessions.set(s.id, s);
@@ -1303,6 +1316,11 @@ function connect() {
     if (s.id === ui.active) {
       renderChat();
       renderMiner();
+    }
+    try {
+      onSession3(s, prev);
+    } catch (x) {
+      console.error(x);
     }
     try {
       notifyChange(prev, s);

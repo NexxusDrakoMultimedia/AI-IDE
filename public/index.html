@@ -23,6 +23,8 @@
     <span class="spacer"></span>
     <button class="chip usage" id="usageMeter" hidden></button>
     <button class="chip budget-chip" id="budgetChip" hidden title="Today’s estimated spend is over your daily budget. Click for spend history."></button>
+    <button class="chip triage-chip" id="triageOpen" hidden title="Triage inbox: everything waiting on you (⌘J)"></button>
+    <button class="chip stopall-chip" id="stopAll" title="Stop every running turn, setup and check; pause schedules and queued chats">■ Stop everything</button>
     <button class="chip palette-hint" id="paletteOpen" title="Command palette">⌘K</button>
     <span class="clock" id="clock"></span>
     <button class="icon-btn gear" id="openSettings" title="Settings (⌘,)">⚙</button>
@@ -125,11 +127,14 @@
     <form method="dialog" id="newForm">
       <h3>New session</h3>
       <label>Title <input name="title" placeholder="New chat"></label>
-      <label>Folder <input name="cwd" placeholder="/path/to/repo (defaults to the server's folder)"></label>
+      <label>Folder
+        <span class="folder-pick"><input name="cwd" id="newCwd" placeholder="/path/to/repo (defaults to the server's folder)" autocomplete="off" role="combobox" aria-controls="folderMenu" aria-expanded="false"><button type="button" class="wt-btn" id="browseBtn" title="Choose a folder">Browse…</button></span>
+        <span class="folder-menu" id="folderMenu" role="listbox" hidden></span></label>
       <label>Icon <input name="icon" value="💬" maxlength="4"></label>
       <label>First message <textarea name="text" rows="3" placeholder="What should Claude work on?"></textarea></label>
       <label class="check"><input type="checkbox" name="worktree" id="newWorktree"> Work in its own git worktree <span class="hint">its own branch and checkout, merged back when you choose</span></label>
       <label class="check"><input type="checkbox" name="pinned"> Pin to the top</label>
+      <label class="check"><input type="checkbox" name="unattended"> Unattended <span class="hint">the unattended permission mode and a stricter watchdog</span></label>
       <p class="form-error" id="newError"></p>
       <menu>
         <button value="cancel" formnovalidate>Cancel</button>
@@ -270,10 +275,78 @@
     </div>
   </div>
 
+  <dialog id="browseDialog" class="browse-dlg">
+    <div class="dlg-head"><h3>Choose a folder</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="browse-path"><button type="button" class="wt-btn" id="browseUp" title="Up one folder">↑</button><code id="browsePath"></code></div>
+    <div class="browse-list" id="browseList" role="listbox"></div>
+    <p class="form-error" id="browseError"></p>
+    <menu><label class="check muted"><input type="checkbox" id="browseHidden"> Show hidden</label><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="browseChoose">Choose this folder</button></menu>
+  </dialog>
+
+  <dialog id="doctorDialog">
+    <div class="dlg-head"><h3>Setup check</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="doctorBody"><p class="muted">Checking…</p></div>
+    <menu><button type="button" id="doctorDemo" hidden>Try the demo instead</button><span class="spacer"></span><button type="button" id="doctorAgain">Check again</button><button type="button" class="btn-primary" data-close-dialog>Done</button></menu>
+  </dialog>
+
+  <dialog id="triageDialog" class="wide triage-dlg">
+    <div class="dlg-head"><h3>Waiting on you <span class="muted" id="triageCount"></span></h3><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div class="triage" id="triageBody"></div>
+    <p class="triage-keys muted">J/K or ↑↓ next · A allow · D deny · R reply · V review · M merge · S snooze 30 min · ⏎ open · Esc close</p>
+  </dialog>
+
+  <dialog id="batchDialog" class="wide">
+    <div class="dlg-head"><h3>Start several chats</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <label>Tasks, one per line (a pasted Markdown checklist works) <textarea id="batchTasks" rows="8" placeholder="- [ ] Add a --json flag to the export command&#10;- [ ] Fix the flaky upload test&#10;- [ ] Write docs for the config file"></textarea></label>
+    <div class="batch-grid">
+      <label>Folder <input id="batchCwd" placeholder="/path/to/repo"></label>
+      <label>At most working at once <input id="batchConc" type="number" min="1" max="10" value="2"></label>
+      <label>Mode <select id="batchMode"><option value="">Default</option><option value="default">Ask every time</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan first</option><option value="dontAsk">Don’t ask</option></select></label>
+      <label>Model <input id="batchModel" placeholder="default"></label>
+    </div>
+    <label>Put before every task (optional) <textarea id="batchPrefix" rows="2" placeholder="Work on a new branch, keep the change small, run the tests before you finish."></textarea></label>
+    <label class="check"><input type="checkbox" id="batchWorktree" checked> Each in its own git worktree</label>
+    <label class="check"><input type="checkbox" id="batchUnattended"> Unattended</label>
+    <p class="form-error" id="batchError"></p>
+    <menu><span class="muted" id="batchCount"></span><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="batchGo">Start</button></menu>
+  </dialog>
+
+  <dialog id="prDialog" class="wide">
+    <div class="dlg-head"><h3>Open a pull request</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="prInfo"></p>
+    <label>Title <input id="prTitle"></label>
+    <label>Description <textarea id="prBody" rows="12"></textarea></label>
+    <label class="check"><input type="checkbox" id="prDraft"> Open as a draft</label>
+    <p class="form-error" id="prError"></p>
+    <menu><button type="button" id="prRedraft">✳ Draft it again</button><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="prGo">Push and open</button></menu>
+  </dialog>
+
+  <dialog id="secretsDialog" class="wide">
+    <div class="dlg-head"><h3 id="secretsTitle">Possible secrets found</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <p class="muted" id="secretsWhat"></p>
+    <div class="secrets-list" id="secretsList"></div>
+    <menu id="secretsActions"></menu>
+  </dialog>
+
+  <dialog id="repoDialog" class="wide">
+    <div class="dlg-head"><h3 id="repoTitle">Repository settings</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="repoBody"></div>
+    <p class="form-error" id="repoError"></p>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary" id="repoSave">Save</button></menu>
+  </dialog>
+
+  <dialog id="stopAllDialog">
+    <div class="dlg-head"><h3>Stop everything?</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="stopAllBody"><p>Stops every running turn, worktree setup and check, expires open approvals, pauses scheduled chats and holds queued batch chats.</p>
+      <label class="check"><input type="checkbox" id="stopAllGrants"> Also forget every “Allow and remember” choice</label></div>
+    <menu><span class="spacer"></span><button type="button" data-close-dialog>Cancel</button><button type="button" class="btn-primary danger" id="stopAllGo">Stop everything</button></menu>
+  </dialog>
+
   <div class="ctxmenu" id="ctxmenu" hidden></div>
   <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="features2.js"></script>
+  <script src="features3.js"></script>
   <script src="settings.js"></script>
 </body>
 </html>

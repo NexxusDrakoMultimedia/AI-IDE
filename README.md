@@ -136,6 +136,24 @@ On top of your chat turns, the Prompt Miner makes one call after each turn, and 
 | Attach images | Paste, drop, or 📎 |
 | Answer an approval | The buttons on the card in the chat |
 | Import Claude Code chats | ⤓ above the session list |
+| Everything waiting on you, by keyboard | ⌘/Ctrl+J, the triage inbox (A allow, D deny, R reply, V review, M merge, S snooze 30 min, ⏎ open) |
+| Start several chats at once | ⌘/Ctrl+K → *Start several chats…*: one task per line, a few working at a time |
+| Stop every turn, setup and check | **■ Stop everything** in the top bar |
+| Sync a worktree chat with its base branch | **Sync with main** in the worktree bar; on a conflict, **Ask Claude to resolve** or **Abort sync** |
+| Run the repository's tests or lint | **✓ Checks** in the chat header |
+| Open a pull request from the chat | **⇪ Ship** in the chat header (needs the GitHub CLI, `gh`) |
+| Check the setup | ⌘/Ctrl+K → *Setup check*: Claude Code and its version, sign-in, git, Git Bash on Windows, the data folder and the port, each with how to fix it. It opens by itself the first time, and from a “not found” error |
+| Pick a folder | In *New session*, the Folder field lists recent folders with their branch and changed files; **Browse…** walks folders (names only, inside your home folder unless *Browse outside home* is on) |
+
+**Per repository.** ⌘/Ctrl+K → *Repository settings* holds what belongs to one repository, shared by all its worktrees:
+- *Worktree setup*: files git does not carry (such as `.env`) to copy into a new worktree, and a command to run there (such as `npm ci`). The chat's first message waits until setup finishes; if it fails, **Retry** or **Skip**.
+- *Checks*: a test or lint command (the IDE suggests one from `package.json`, `Cargo.toml`, `go.mod`, pytest or a Makefile). It runs after each turn that changed files, and the chat shows pass, failed or stale (the files changed since). **Send failure to Claude** passes the end of the log on, or Claude can get it automatically up to a set number of times. **Merge** warns when the checks failed or did not run on the current files.
+
+**Safety nets.**
+- *Overlaps*: when two open chats in the same repository edited the same file (worktrees included), both show **⇄** with the other chat and the files, and Merge warns.
+- *Secret scanner*: files Claude writes are scanned for keys and tokens (AWS, GitHub, Anthropic, OpenAI, Slack, Stripe, Google, private keys, JWTs, passwords in URLs, and random-looking values assigned to names like `api_key`). Commit, push and merge stop when they would include one, offering *Remove from the commit*, *Add to .gitignore*, *Not secrets* (remembered for that repository) or *anyway*. Exports replace secrets with `[redacted]`.
+- *Watchdog* (Settings → Watchdog & unattended): stops a turn that runs too long (time waiting for your approval does not count), makes too many tool calls, repeats the same call, or passes the chat's spend limit. The chat then shows why, with **Continue**, **Continue with a hint** and **Rewind files**.
+- *Unattended*: scheduled runs and chats marked unattended use a fixed permission mode (default *Accept edits*), ignore “Allow and remember” choices, may never use the rules in *Never allowed when unattended*, and get half the watchdog's limits. Optionally a scheduled run is skipped unless its chat has its own worktree.
 
 **Notifications.** With *Desktop notifications* on (Settings → Workspace), the IDE tells you when a chat finishes, waits on you or needs an approval while you're looking at another chat, tab or app. The first time, use 🔔 *Turn on notifications* in the top bar so the browser can ask for permission. Clicking a notification opens that chat.
 
@@ -149,10 +167,11 @@ Open **Settings** with ⚙ in the top bar or ⌘/Ctrl+, . Changes save as you ma
 | --- | --- |
 | **Claude Code** | The command to run (with a **Test** button), permission mode, chat model, effort, a spend cap per turn, and snapshots for rewind |
 | **Claude Code files** | Claude Code's own files, for you everywhere (`~/.claude`) or for a project: CLAUDE.md, permission rules (allow, ask, deny, default mode, extra folders), hooks as JSON, and MCP servers (listed with their health, added or removed with `claude mcp`). The CLI reads the same files. The old version of each file is kept in the IDE's data folder under `backups/`, not in the repository |
+| **Watchdog & unattended** | Longest turn, most tool calls per turn, how many identical calls stop a turn, a spend limit per chat, the unattended permission mode, rules never allowed when unattended, and whether unattended runs need a worktree |
 | **Account & usage** | Which account Claude Code is signed in with, whether chats bill API credits or your subscription, estimated spend in total, by kind and for your costliest chats, a spend history chart by day (7, 30 or 90 days) with totals by repository and chat, and a daily budget that warns you, or stops new turns, once passed |
 | **Prompt Miner** | Auto-run after each turn, model, time limit, and how much transcript to send |
 | **Suggestion cards** | Each card kind on or off, the new-topic model, and the compact threshold |
-| **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, the terminal, pausing scheduled chats, when chats go stale, how long closed chats stay listed, and demo mode. Also lists your scheduled chats and saved prompts |
+| **Workspace** | Machine name, default folder for new chats, worktrees for new chats, desktop notifications, the terminal, pausing scheduled chats, whether the folder picker may browse outside your home folder, when chats go stale, how long closed chats stay listed, and demo mode. Also lists your scheduled chats and saved prompts |
 | **Remote access** | A password for opening the IDE from other devices, with steps for doing so |
 | **Server & data** | Port, address and data folder (shown, set at launch), **Export** of every chat and setting, and **Remove demo chats** |
 

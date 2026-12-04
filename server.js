@@ -30,6 +30,15 @@ const { toMarkdown } = require('./lib/exportmd');
 const gitlib = require('./lib/git');
 const { repoInfo } = gitlib;
 const platform = require('./lib/platform');
+const setup = require('./lib/setup');
+const checks = require('./lib/checks');
+const batch = require('./lib/batch');
+const overlap = require('./lib/overlap');
+const doctor = require('./lib/doctor');
+const dirs = require('./lib/dirs');
+const prlib = require('./lib/pr');
+const repoconf = require('./lib/repoconf');
+const secrets = require('./lib/secrets');
 
 const config = require('./lib/config');
 const PORT = config.get('port');
@@ -66,7 +75,19 @@ terminal.onEvent((ev) => {
   }
 });
 spend.onEvent((ev) => broadcast('budget', ev));
-schedule.start({ send: (id, text) => runner.send(id, text), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
+schedule.start({ send: (id, text, opts) => runner.send(id, text, opts), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
+const changed = (s) => broadcast('session', s);
+setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
+checks.init({ send: (id, text) => runner.send(id, text), changed });
+// A new chat's first message: worktree setup first (messages wait for it), then the turn.
+function startChat(s, text) {
+  if (s.worktree && !s.worktree.removed) setup.start(s);
+  return runner.send(s.id, text);
+}
+batch.init({ start: startChat, changed });
+runner.onTurnEnd((s, { error, stopped }) => checks.afterTurn(s, { error: error || stopped }));
+runner.onTurnEnd((s) => batch.turnEnded(s));
+prlib.start({ changed });
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
 
@@ -422,7 +443,7 @@ async function api(req, res, url) {
     for (const s of made) {
       broadcast('session', s);
       try {
-        runner.send(s.id, text);
+        startChat(s, text);
       } catch (e) {
         s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
         broadcast('session', s);
@@ -466,7 +487,7 @@ async function api(req, res, url) {
   }
   if (method === 'GET' && parts[0] === 'export') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Disposition': `attachment; filename="claude-code-ide-${new Date().toISOString().slice(0, 10)}.json"` });
-    return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: store.sessions() }, null, 1));
+    return res.end(JSON.stringify({ exportedAt: new Date().toISOString(), settings: config.describe().settings.filter((s) => s.source === 'saved' && s.type !== 'secret').map((s) => ({ key: s.key, value: s.value })), sessions: url.searchParams.get('redact') === '0' ? store.sessions() : secrets.redactDeep(store.sessions()) }, null, 1));
   }
   if (method === 'POST' && parts[0] === 'demo-sessions' && parts[1] === 'remove') {
     const demo = store.sessions().filter((s) => s.demo);
@@ -532,10 +553,11 @@ async function api(req, res, url) {
         }
         return json(res, 200, { message: r.message });
       }
-      if (method === 'POST' && parts[1] === 'commit') return json(res, 200, await gitlib.commit(top, q.message));
-      if (method === 'POST' && parts[1] === 'push') return json(res, 200, await gitlib.push(top));
+      if (method === 'POST' && parts[1] === 'commit') return json(res, 200, await gitlib.commit(top, q.message, { exclude: q.exclude, force: !!q.force }));
+      if (method === 'POST' && parts[1] === 'push') return json(res, 200, await gitlib.push(top, { force: !!q.force }));
+      if (method === 'POST' && parts[1] === 'ignore') return json(res, 200, await gitlib.ignore(top, q.files));
     } catch (e) {
-      return json(res, 409, { error: e.message });
+      return json(res, 409, { error: e.message, code: e.code || null, hits: e.hits || undefined, repo: e.repo || undefined });
     }
     return json(res, 404, { error: 'Unknown git action' });
   }
@@ -566,12 +588,55 @@ async function api(req, res, url) {
       return json(res, 400, { error: e.message });
     }
   }
+  if (method === 'GET' && parts[0] === 'doctor') {
+    const st = store.load();
+    const first = !st.doctorSeen;
+    if (url.searchParams.get('seen')) {
+      st.doctorSeen = Date.now();
+      store.save();
+    }
+    return json(res, 200, { ...(await doctor.check({ port: PORT, host: HOST })), firstRun: first });
+  }
+  if (method === 'GET' && parts[0] === 'dirs') {
+    try {
+      return json(res, 200, dirs.list(url.searchParams.get('path') || '', { hidden: url.searchParams.get('hidden') === '1' }));
+    } catch (e) {
+      return json(res, e.status || 400, { error: e.message });
+    }
+  }
+  if (method === 'GET' && parts[0] === 'recent-folders') return json(res, 200, await recentFolders());
+  if (method === 'GET' && parts[0] === 'overlaps') return json(res, 200, await overlap.compute(store.sessions()));
+  if (method === 'POST' && parts[0] === 'stop-all') {
+    const body = await readBody(req);
+    return json(res, 200, await stopEverything({ clearGrants: !!body.clearGrants }));
+  }
+  if (method === 'POST' && parts[0] === 'batch') {
+    const body = await readBody(req, 500_000);
+    if (body.action === 'resume') {
+      batch.resume(body.group ? String(body.group) : null);
+      return json(res, 200, { ok: true });
+    }
+    return launchBatch(res, body);
+  }
+  if (parts[0] === 'repo-config') {
+    const q = method === 'GET' ? Object.fromEntries(url.searchParams) : await readBody(req, 200_000);
+    const main = await knownMain(q.cwd);
+    if (!main) return json(res, 404, { error: 'No chat works in that repository' });
+    try {
+      if (method === 'POST' && q.action === 'allow') repoconf.allowSecret(main, (Array.isArray(q.fingerprints) ? q.fingerprints : []).filter((f) => /^[0-9a-f]{16}$/.test(f)));
+      else if (method === 'POST') repoconf.update(main, { setup: q.setup, checks: q.checks, secretsAllow: q.secretsAllow });
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+    return json(res, 200, { top: main, name: path.basename(main), config: repoconf.get(main), detected: { checks: repoconf.detectChecks(main) } });
+  }
   if (method === 'POST' && parts[0] === 'sessions' && !parts[1]) {
     const body = await readBody(req);
     if (body.cwd && !fs.existsSync(body.cwd)) return json(res, 400, { error: `Folder not found: ${body.cwd}` });
     if (body.text && !body.demo && budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
-    const { worktree: wantWorktree, ...fields } = body;
+    const { worktree: wantWorktree, unattended, ...fields } = body;
     const s = store.create(fields);
+    if (unattended) s.unattended = true;
     if (wantWorktree) {
       try {
         s.worktree = await worktree.create(s.cwd, s.number, s.title === 'New chat' ? body.text || 'chat' : s.title);
@@ -586,7 +651,7 @@ async function api(req, res, url) {
     broadcast('session', s);
     if (body.text) {
       try {
-        runner.send(s.id, body.text);
+        startChat(s, body.text);
       } catch (e) {
         s.transcript.push({ kind: 'warning', title: 'Could not start', sub: e.message });
         store.save();
@@ -653,6 +718,17 @@ async function api(req, res, url) {
       broadcast('session', s);
       return json(res, 200, s);
     }
+    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch'].includes(action)) {
+      const body = await readBody(req, 200_000);
+      try {
+        const r = await sessionAction(s, action, body);
+        store.save();
+        broadcast('session', s);
+        return json(res, 200, r || { ok: true });
+      } catch (e) {
+        return json(res, e.status || 409, { error: e.message, code: e.code || null, compare: e.compare || undefined, files: e.files || undefined });
+      }
+    }
     if (method === 'GET' && action === 'rewind-preview') {
       try {
         return json(res, 200, await runner.rewindPreview(s.id, String(url.searchParams.get('itemId') || '')));
@@ -696,7 +772,7 @@ async function api(req, res, url) {
     if (method === 'GET' && action === 'export.md') {
       const name = `chat-${String(s.number).padStart(4, '0')}-${s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'export'}.md`;
       res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `${url.searchParams.get('inline') ? 'inline' : 'attachment'}; filename="${name}"`, 'Cache-Control': 'no-store' });
-      return res.end(toMarkdown(s, { steps: url.searchParams.get('steps') !== '0' }));
+      return res.end(toMarkdown(s, { steps: url.searchParams.get('steps') !== '0', redact: url.searchParams.get('redact') !== '0' }));
     }
     if (method === 'GET' && action === 'file') {
       try {
@@ -707,7 +783,7 @@ async function api(req, res, url) {
     }
     if (action === 'worktree') {
       if (!s.worktree) return json(res, 400, { error: 'This chat has no worktree' });
-      if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)) });
+      if (method === 'GET') return json(res, 200, { ...s.worktree, ...(await worktree.status(s.worktree)), sync: await worktree.syncState(s.worktree) });
       if (method !== 'POST') return json(res, 405, { error: 'Use GET or POST' });
       const body = await readBody(req);
       // Forks share their original's worktree: every chat using it is affected.
@@ -716,6 +792,24 @@ async function api(req, res, url) {
       if (busy) return json(res, 409, { error: busy.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(busy.number).padStart(4, '0')}, which shares this worktree. Wait for its turn to end.` });
       try {
         if (body.action === 'merge') {
+          const force = body.force || {};
+          if (!force.checks) {
+            const g = await checks.gate(s);
+            if (!g.ok) return json(res, 409, { error: `${g.reason}. Merge anyway?`, code: 'checks' });
+          }
+          if (!force.secrets && s.worktree.baseBranch) {
+            const d = await gitlib.gitx(s.worktree.base, ['diff', '--no-color', '--no-ext-diff', '-U0', `${s.worktree.baseBranch}...${s.worktree.branch}`]);
+            try {
+              await gitlib.secretGate(s.worktree.base, d.out, 'merged');
+            } catch (e) {
+              if (e.code === 'secrets') return json(res, 409, { error: e.message, code: 'secrets', hits: e.hits, repo: e.repo });
+              throw e;
+            }
+          }
+          if (!force.overlap) {
+            const o = (await overlap.compute(store.sessions()))[s.id];
+            if (o && o.length) return json(res, 409, { error: `Chat ${o.map((x) => String(x.number).padStart(4, '0')).join(', ')} also edited ${[...new Set(o.flatMap((x) => x.files))].slice(0, 5).join(', ')}. Merge anyway?`, code: 'overlap', overlaps: o });
+          }
           const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
           s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
         } else if (body.action === 'remove') {
@@ -737,7 +831,7 @@ async function api(req, res, url) {
           }
         } else return json(res, 400, { error: 'Unknown action' });
       } catch (e) {
-        return json(res, 409, { error: e.message });
+        return json(res, 409, { error: e.message, code: e.code || null, files: e.files || undefined });
       }
       store.save();
       broadcast('session', s);
@@ -745,6 +839,8 @@ async function api(req, res, url) {
     }
     if (method === 'DELETE' && !action) {
       runner.stop(s.id);
+      setup.cancel(s.id);
+      checks.cancel(s.id);
       // Snapshot refs first: a worktree chat's snapshots are released from inside the worktree,
       // which may be removed next.
       const others = new Set(store.sessions().filter((o) => o.id !== s.id).flatMap((o) => snapsOf(o).map((n) => n.commit)));
@@ -794,8 +890,14 @@ async function api(req, res, url) {
           return json(res, 202, { ok: true, model: config.get('insightsModel') });
         }
         else if (action === 'patch') {
-          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd', 'tags', 'archived'];
+          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd', 'tags', 'archived', 'snoozedUntil', 'unattended'];
           const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
+          if ('snoozedUntil' in patch) {
+            const t = Number(patch.snoozedUntil);
+            if (patch.snoozedUntil !== null && !(Number.isFinite(t) && t > 0 && t < Date.now() + 30 * 86400e3)) return json(res, 400, { error: 'Snooze until a time within 30 days' });
+            patch.snoozedUntil = patch.snoozedUntil === null ? null : t;
+          }
+          if ('unattended' in patch) patch.unattended = !!patch.unattended;
           if (patch.status === 'closed') patch.closedAt = Date.now();
           if ('tags' in patch) {
             if (!Array.isArray(patch.tags)) return json(res, 400, { error: 'Tags must be a list' });
@@ -934,6 +1036,206 @@ function budgetRefusal() {
   return over ? `Today’s estimated spend ($${over.spent.toFixed(2)}) is over your daily budget ($${over.budget.toFixed(2)}). Raise it or turn off “Stop new turns over budget” in Settings → Account & usage.` : null;
 }
 const snapsOf = (x) => [x.baseSnapshot, ...x.transcript.map((t) => t.snapshot)].filter(Boolean);
+
+// The main checkout of a repository some chat works in, or null.
+async function knownMain(cwd) {
+  if (!cwd || typeof cwd !== 'string' || !path.isAbsolute(cwd) || !fs.existsSync(cwd)) return null;
+  const want = await repoconf.mainTop(cwd);
+  if (!want) return null;
+  const seen = new Set();
+  for (const s of store.sessions()) {
+    const c = s.worktree && !s.worktree.removed ? s.worktree.base : s.cwd;
+    if (!c || seen.has(c) || !fs.existsSync(c)) continue;
+    seen.add(c);
+    if ((await repoconf.mainTop(c)) === want) return want;
+  }
+  return null;
+}
+
+// Folders recent chats started in (a worktree chat counts as its repository), newest first,
+// with their branch and uncommitted file count.
+async function recentFolders() {
+  const seen = new Map();
+  const sorted = [...store.sessions()].filter((s) => !s.demo).sort((a, b) => (b.lastActivity || b.createdAt || 0) - (a.lastActivity || a.createdAt || 0));
+  for (const s of sorted) {
+    const dir = s.worktree ? s.worktree.baseCwd || s.worktree.base : s.cwd;
+    if (dir && !seen.has(dir) && fs.existsSync(dir)) seen.set(dir, s.lastActivity || s.createdAt || 0);
+    if (seen.size >= 12) break;
+  }
+  const out = await Promise.all(
+    [...seen].map(async ([dir, at]) => {
+      const info = await repoInfo(dir).catch(() => null);
+      return { path: dir, name: path.basename(dir), at, git: !!info, branch: info ? info.branch : null, uncommitted: info ? info.uncommitted.length : 0 };
+    })
+  );
+  return out;
+}
+
+// Stop everything: every turn, setup and check; pause schedules and queued batches; expire
+// approvals; optionally forget "allow and remember" choices. Returns what it stopped.
+async function stopEverything({ clearGrants = false } = {}) {
+  const note = 'Stopped by Stop everything';
+  const ids = runner.stopAll({ note });
+  const stopped = ids.map((id) => store.get(id)).filter(Boolean).map((s) => ({ id: s.id, number: s.number, title: s.title }));
+  const other = [];
+  for (const s of store.sessions()) {
+    if (setup.isRunning(s)) {
+      setup.cancel(s.id);
+      s.setup.state = 'failed';
+      s.setup.error = 'Stopped by Stop everything';
+      other.push({ id: s.id, number: s.number, title: s.title, what: 'setup' });
+    }
+    if (checks.isRunning(s.id)) {
+      checks.cancel(s.id);
+      other.push({ id: s.id, number: s.number, title: s.title, what: 'checks' });
+    }
+  }
+  const approvals = runner.expirePending();
+  let schedulesPaused = false;
+  const scheduled = store.sessions().filter((s) => s.schedule && s.schedule.enabled).length;
+  if (scheduled && !config.get('schedulesPaused')) {
+    try {
+      config.update({ schedulesPaused: true });
+      schedulesPaused = true;
+      const payload = settingsPayload();
+      broadcast('settings', { machine: payload.machine, demo: config.get('demo'), client: payload.client });
+    } catch (e) {
+      console.error(`Could not pause schedules: ${e.message}`);
+    }
+  }
+  const held = batch.holdAll().map((s) => ({ id: s.id, number: s.number, title: s.title }));
+  let grantsCleared = 0;
+  if (clearGrants) {
+    for (const s of store.sessions()) {
+      if (s.sessionPerms && ((s.sessionPerms.allow || []).length || (s.sessionPerms.dirs || []).length || s.sessionPerms.mode)) {
+        grantsCleared++;
+        s.sessionPerms = {};
+        broadcast('session', s);
+      }
+    }
+  }
+  store.save();
+  for (const s of store.sessions()) if (other.some((o) => o.id === s.id)) broadcast('session', s);
+  return { stopped, other, approvals, schedulesPaused, scheduled, held, grantsCleared };
+}
+
+// Several tasks as separate chats, a few working at a time.
+async function launchBatch(res, body) {
+  const tasks = (Array.isArray(body.tasks) ? body.tasks.map(String) : batch.parseTasks(body.tasks)).map((t) => t.trim()).filter(Boolean);
+  if (!tasks.length) return json(res, 400, { error: 'Write at least one task, one per line' });
+  if (tasks.length > batch.MAX_TASKS) return json(res, 400, { error: `At most ${batch.MAX_TASKS} tasks at once` });
+  if (tasks.some((t) => t.length > 20_000)) return json(res, 400, { error: 'A task is too long' });
+  const cwd = body.cwd || config.get('defaultCwd') || process.cwd();
+  if (!fs.existsSync(cwd)) return json(res, 400, { error: `Folder not found: ${cwd}` });
+  if (budgetRefusal()) return json(res, 409, { error: budgetRefusal() });
+  const conc = Math.min(10, Math.max(1, Number(body.concurrency) || 2));
+  const modes = config.SETTINGS.find((d) => d.key === 'permissionMode').options.map((o) => o.value);
+  if (body.mode && (!modes.includes(body.mode) || body.mode === 'bypassPermissions')) return json(res, 400, { error: 'Choose a permission mode other than bypass' });
+  const model = String(body.model || '').trim();
+  if (model && !/^[\w.\-\[\]]{1,80}$/.test(model)) return json(res, 400, { error: 'That does not look like a model name' });
+  const prefix = String(body.prefix || '').trim().slice(0, 20_000);
+  if (body.worktree && !(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Worktrees need a git repository' });
+  const group = crypto.randomUUID().slice(0, 8);
+  const made = [];
+  try {
+    for (const [i, task] of tasks.entries()) {
+      const s = store.create({ title: P.short(task, 60), cwd, icon: '📋' });
+      made.push(s);
+      if (body.worktree) {
+        s.worktree = await worktree.create(cwd, s.number, task);
+        s.cwd = s.worktree.cwd;
+      }
+      s.prefs = { ...(body.mode ? { mode: body.mode } : {}), ...(model ? { model } : {}) };
+      if (body.unattended) s.unattended = true;
+      s.batch = { group, index: i, state: 'queued', text: prefix ? `${prefix}\n\n${task}` : task, concurrency: conc, total: tasks.length };
+    }
+    store.save();
+  } catch (e) {
+    for (const s of made) {
+      if (s.worktree) await worktree.remove(s.worktree, { force: true }).catch(() => {});
+      store.remove(s.id);
+    }
+    return json(res, 400, { error: e.message });
+  }
+  for (const s of made) broadcast('session', s);
+  batch.pump();
+  return json(res, 201, { group, ids: made.map((s) => s.id) });
+}
+
+// Per-chat actions for setup, checks, sync, the watchdog card, pull requests and batches.
+async function sessionAction(s, action, body) {
+  const a = String(body.action || '');
+  const busy = () => {
+    if (runner.isRunning(s.id)) throw Object.assign(new Error('Claude is working in this chat. Wait for the turn to end.'), { code: 'BUSY' });
+  };
+  if (action === 'setup') return setup.act(s, a) && { ok: true };
+  if (action === 'checks') {
+    if (a === 'run') return checks.request(s), { ok: true };
+    if (a === 'cancel') return checks.cancel(s.id), { ok: true };
+    if (a === 'send') return busy(), checks.sendFailure(s), { ok: true };
+    throw new Error('Unknown checks action');
+  }
+  if (action === 'sync') {
+    if (!s.worktree || s.worktree.removed) throw new Error('Only a chat with its own worktree can sync');
+    const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
+    const working = peers.find((o) => runner.isRunning(o.id));
+    if (working && a !== 'resolve') throw Object.assign(new Error('Claude is working in this worktree. Wait for the turn to end.'), { code: 'BUSY' });
+    if (a === 'abort') {
+      busy();
+      await worktree.abortSync(s.worktree);
+      s.transcript.push({ kind: 'note', text: `You aborted the sync with ${s.worktree.baseBranch}; the branch is as it was.` });
+      return { aborted: true };
+    }
+    if (a === 'start' || a === 'resolve') {
+      busy();
+      const r = await worktree.sync(s.worktree);
+      if (r.upToDate) return r;
+      if (r.merged) {
+        s.transcript.push({ kind: 'note', text: `Synced: merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.baseBranch} into ${s.worktree.branch}.` });
+        return r;
+      }
+      if (!r.already) s.transcript.push({ kind: 'note', text: `Syncing with ${s.worktree.baseBranch} conflicts in ${r.conflicts.join(', ')}. The merge is waiting in the worktree.` });
+      if (a === 'resolve' && r.conflicts.length) runner.send(s.id, worktree.resolveMessage(s.worktree, r.conflicts));
+      return r;
+    }
+    throw new Error('Unknown sync action');
+  }
+  if (action === 'watchdog') {
+    if (a !== 'continue') throw new Error('Unknown watchdog action');
+    runner.watchdogContinue(s.id, body.cardId ? String(body.cardId) : null);
+    const hint = String(body.hint || '').trim();
+    runner.send(s.id, hint || 'Continue where you left off. If you were repeating the same step, try a different approach instead.');
+    return { ok: true };
+  }
+  if (action === 'batch') {
+    if (a === 'start') return batch.startNow(s), { ok: true };
+    throw new Error('Unknown batch action');
+  }
+  if (action === 'pr') {
+    if (a === 'draft') {
+      const d = await prlib.draft(s);
+      if (d.cost) {
+        s.suggestCost = (s.suggestCost || 0) + d.cost;
+        spend.record({ session: s, kind: 'pr', usd: d.cost });
+      }
+      return d;
+    }
+    if (a === 'create') return { pr: await prlib.create(s, { title: body.title, body: body.body, draft: !!body.draft, base: body.base }) };
+    if (a === 'poll') return { pr: await prlib.poll(s) };
+    if (a === 'send-failure') {
+      busy();
+      const f = await prlib.failureLog(s);
+      runner.send(s.id, prlib.failureMessage(s, f));
+      return { ok: true };
+    }
+    if (a === 'forget') {
+      delete s.pr;
+      return { ok: true };
+    }
+    throw new Error('Unknown pull request action');
+  }
+  throw new Error('Unknown action');
+}
 
 function previewProxyPort() {
   if (isLoopback(HOST) || !auth.enabled()) return null;

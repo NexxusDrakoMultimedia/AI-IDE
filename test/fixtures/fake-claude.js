@@ -4,6 +4,14 @@
 // when it starts on it (as --replay-user-messages does). A message containing "plain" gets a streamed reply with no
 // tools; any other asks permission for a Write, then reports what it was told and how many
 // images it saw. FAKE_USAGE=1 also emits a rate_limit_event.
+if (process.argv.includes('--version')) {
+  process.stdout.write('9.9.9 (Claude Code)\n');
+  process.exit(0);
+}
+if (process.argv[2] === 'auth' && process.argv[3] === 'status') {
+  process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }) + '\n');
+  process.exit(0);
+}
 const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -42,6 +50,18 @@ function next() {
     require('fs').writeFileSync(require('path').join(process.cwd(), edit[1]), edit[2] + '\n');
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tw' + turns, name: 'Write', input: { file_path: process.cwd() + '/' + edit[1], content: edit[2] } }] } });
     return result(`wrote ${edit[1]}`);
+  }
+  // "loop:N" runs the same Bash command N times, slowly, for the watchdog.
+  const loop = /loop:(\d+)/.exec(text);
+  if (loop) {
+    let i = 0;
+    const tick = () => {
+      if (i++ >= Number(loop[1])) return result('looped');
+      out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `lp${turns}-${i}`, name: 'Bash', input: { command: 'npm test' } }] } });
+      out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: `lp${turns}-${i}`, content: 'FAIL 1 test' }] } });
+      setTimeout(tick, 60);
+    };
+    return tick();
   }
   if (/todos/.test(text)) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'td' + turns, name: 'TodoWrite', input: { todos: [{ content: 'Read the code', status: 'completed', activeForm: 'Reading the code' }, { content: 'Fix the bug', status: 'in_progress', activeForm: 'Fixing the bug' }, { content: 'Run tests', status: 'pending', activeForm: 'Running tests' }] } }] } });

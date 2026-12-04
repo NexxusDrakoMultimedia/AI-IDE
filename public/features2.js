@@ -16,6 +16,7 @@ function headExtras(s) {
   if (s.baseSnapshot) b.push(`<button class="head-btn" id="reviewBtn" title="Every change this chat made, with revert">± Review</button>`);
   if (s.compare) b.push(`<button class="head-btn" id="compareBtn" title="Compare the chats that got the same message">⚖ Compare</button>`);
   if ((s.previewPorts || []).length) b.push(`<button class="head-btn" id="previewBtn" title="Preview the dev server">▶ :${s.previewPorts[0]}</button>`);
+  b.push(...headExtras3(s));
   b.push(`<button class="head-btn" id="findBtn" title="Find in this chat (⌘⇧F)">⌕</button>`);
   return b.join('');
 }
