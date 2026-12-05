@@ -110,7 +110,7 @@ test('pre-flight runs the checks on a temporary merge and leaves the repository 
   const { dir, g } = setup();
   const wt = await branchWithCommit(dir, 5, 'b.txt', 'b\n');
   // The base moves on with a file the check needs only after merging.
-  repoconf.update(dir, { checks: { command: 'test -f b.txt && test -f c.txt', auto: false } });
+  repoconf.update(await repoconf.mainTop(dir), { checks: { command: 'test -f b.txt && test -f c.txt', auto: false } });
   fs.writeFileSync(path.join(dir, 'c.txt'), 'c\n');
   g('add', '.');
   g('commit', '-qm', 'c');
@@ -122,12 +122,12 @@ test('pre-flight runs the checks on a temporary merge and leaves the repository 
   assert.strictEqual(g('status', '--porcelain'), '');
   assert.ok(!g('worktree', 'list').includes('ide-preflight'));
 
-  repoconf.update(dir, { checks: { command: 'test -f nope.txt', auto: false } });
+  repoconf.update(await repoconf.mainTop(dir), { checks: { command: 'test -f nope.txt', auto: false } });
   const bad = await checks.preflight(s);
   assert.strictEqual(bad.ok, false);
   assert.ok(!bad.conflict);
 
-  repoconf.update(dir, { checks: { command: '' } });
+  repoconf.update(await repoconf.mainTop(dir), { checks: { command: '' } });
   assert.strictEqual((await checks.preflight(s)).skipped, true);
   await worktree.remove(wt, { force: true });
 });
@@ -137,7 +137,7 @@ test('pre-flight reports conflicts without touching main', async () => {
   const wt = await branchWithCommit(dir, 6, 'a.txt', 'theirs\n');
   fs.writeFileSync(path.join(dir, 'a.txt'), 'ours\n');
   g('commit', '-qam', 'ours');
-  repoconf.update(dir, { checks: { command: 'true', auto: false } });
+  repoconf.update(await repoconf.mainTop(dir), { checks: { command: 'true', auto: false } });
   const p = await checks.preflight({ id: 'y', worktree: wt, cwd: dir });
   assert.strictEqual(p.conflict, true);
   assert.deepStrictEqual(p.files, ['a.txt']);

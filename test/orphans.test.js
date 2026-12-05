@@ -18,6 +18,10 @@ const worktree = require('../lib/worktree');
 const orphans = require('../lib/orphans');
 const doctor = require('../lib/doctor');
 
+// Git reports paths in its own form on Windows (short names, slashes, case), so compare real paths.
+const real = (p) => { try { p = fs.realpathSync.native(path.resolve(p)); } catch {} return process.platform === 'win32' ? p.toLowerCase() : p; };
+const sameDir = (a, b) => !!a && !!b && real(a) === real(b);
+
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const g = (cwd, ...a) => execFileSync('git', a, { cwd, env }).toString().trim();
 function repo(name) {
@@ -50,7 +54,7 @@ test('owned worktrees are not listed; a forgotten one is, with its state', async
   fs.writeFileSync(path.join(gone.worktree.path, 'wip.txt'), 'y\n');
   store.remove(gone.id);
   const items = await orphans.list();
-  const mine = items.filter((i) => i.repo === dir);
+  const mine = items.filter((i) => sameDir(i.repo, dir));
   assert.strictEqual(mine.length, 1);
   const it = mine[0];
   assert.strictEqual(it.kind, 'worktree');
@@ -80,7 +84,7 @@ test('delete refuses dirty or unmerged work and loses nothing', async () => {
   g(s.worktree.path, 'add', '.');
   g(s.worktree.path, 'commit', '-qm', 'c');
   store.remove(s.id);
-  const [it] = (await orphans.list()).filter((i) => i.repo === dir);
+  const [it] = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   await assert.rejects(orphans.remove(it.id), /does not have|uncommitted/);
   assert.ok(fs.existsSync(s.worktree.path));
   assert.ok(g(dir, 'branch', '--list', s.worktree.branch));
@@ -93,13 +97,13 @@ test('delete removes a clean, merged worktree and a merged branch', async () => 
   const s = await leftover(dir, 'merged');
   store.remove(s.id);
   g(dir, 'branch', 'ide/9999-spare');
-  const items = (await orphans.list()).filter((i) => i.repo === dir);
+  const items = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   assert.strictEqual(items.length, 2);
   for (const i of items) assert.ok(i.merged);
   for (const i of items) await orphans.remove(i.id);
   assert.ok(!fs.existsSync(s.worktree.path));
   assert.strictEqual(g(dir, 'branch', '--list', 'ide/*'), '');
-  assert.strictEqual((await orphans.list()).filter((i) => i.repo === dir).length, 0);
+  assert.strictEqual((await orphans.list()).filter((i) => sameDir(i.repo, dir)).length, 0);
 });
 
 test('archive keeps commits and uncommitted files under refs, then removes', async () => {
@@ -112,7 +116,7 @@ test('archive keeps commits and uncommitted files under refs, then removes', asy
   const tip = g(s.worktree.path, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(s.worktree.path, 'wip.txt'), 'wip\n');
   store.remove(s.id);
-  const [it] = (await orphans.list()).filter((i) => i.repo === dir);
+  const [it] = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   const r = await orphans.archive(it.id);
   assert.strictEqual(r.refs.length, 2);
   assert.ok(!fs.existsSync(s.worktree.path));
@@ -128,17 +132,17 @@ test('adopt makes a chat attached to a worktree, and to a branch with no checkou
   store.create({ title: 'anchor', cwd: dir });
   const s = await leftover(dir, 'adoptme');
   store.remove(s.id);
-  let [it] = (await orphans.list()).filter((i) => i.repo === dir);
+  let [it] = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   const r = await orphans.adopt(it.id);
   assert.strictEqual(r.session.worktree.path, s.worktree.path);
   assert.strictEqual(r.session.worktree.branch, s.worktree.branch);
-  assert.strictEqual((await orphans.list()).filter((i) => i.repo === dir).length, 0);
+  assert.strictEqual((await orphans.list()).filter((i) => sameDir(i.repo, dir)).length, 0);
   // Branch only.
   g(dir, 'branch', 'ide/0042-lonely');
-  [it] = (await orphans.list()).filter((i) => i.repo === dir);
+  [it] = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   assert.strictEqual(it.kind, 'branch');
   const r2 = await orphans.adopt(it.id);
   assert.ok(fs.existsSync(r2.session.worktree.path));
   assert.strictEqual(g(r2.session.worktree.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'ide/0042-lonely');
-  assert.strictEqual((await orphans.list()).filter((i) => i.repo === dir).length, 0);
+  assert.strictEqual((await orphans.list()).filter((i) => sameDir(i.repo, dir)).length, 0);
 });
