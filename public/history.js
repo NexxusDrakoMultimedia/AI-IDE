@@ -51,7 +51,15 @@
     if (popupOpen || !e || e.defaultPrevented || e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return false;
     return e.key === 'ArrowUp' || e.key === 'ArrowDown';
   }
-  const api = { prompts, onFirstLine, onLastLine, fresh, step, recallAllowed };
+  // The box after a resend, in the chat it was sent from. A failed send puts the prompt back in
+  // the box; that prompt is already in the history, so it is dropped and the draft stays exactly
+  // as it was. Anything else the box holds (text typed meanwhile) is kept, with the draft after.
+  function afterResend(current, prompt, draft) {
+    const now = String(current || '');
+    const left = now.trim() === String(prompt).trim() ? '' : now;
+    return left ? (draft ? `${left}\n\n${draft}` : left) : draft;
+  }
+  const api = { prompts, onFirstLine, onLastLine, fresh, step, recallAllowed, afterResend };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PromptHistory = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -91,14 +99,15 @@ if (typeof document !== 'undefined') {
       const keepAtts = ui.attachments;
       const sid = ui.active;
       ui.attachments = [];
-      el.value = list[list.length - 1];
+      const prompt = list[list.length - 1];
+      el.value = prompt;
       try {
         await send();
       } finally {
         if (ui.active === sid) {
-          // Same chat: put the draft back, after anything the box holds now (text typed during
-          // the request, or the message restored because the send failed).
-          el.value = el.value ? (keep ? `${el.value}\n\n${keep}` : el.value) : keep;
+          // Same chat: put the draft back, after anything typed during the request. If the send
+          // failed, the prompt it restored is dropped (it is still in the history on Up).
+          el.value = PromptHistory.afterResend(el.value, prompt, keep);
           ui.attachments = [...ui.attachments, ...keepAtts];
           renderAttachments();
           el.dispatchEvent(new Event('input'));
