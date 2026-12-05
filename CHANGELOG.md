@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A failed Resend last message now leaves your half-written message exactly as it was, instead of putting the prompt it could not send above it. The prompt is still in your history on Up.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

@@ -55,6 +55,15 @@ test('Up and Down only recall from the first and last line', () => {
   assert.ok(!H.onFirstLine('abc', 0, 2));
 });
 
+test('a failed resend leaves the draft as it was; text typed meanwhile is kept', () => {
+  assert.strictEqual(H.afterResend('', 'last', 'my draft'), 'my draft', 'sent: the draft comes back');
+  assert.strictEqual(H.afterResend('last', 'last', 'my draft'), 'my draft', 'failed: the restored prompt is dropped');
+  assert.strictEqual(H.afterResend('  last \n', 'last', ''), '', 'failed with no draft: the box is empty');
+  assert.strictEqual(H.afterResend('typed meanwhile', 'last', 'my draft'), 'typed meanwhile\n\nmy draft');
+  assert.strictEqual(H.afterResend('typed meanwhile', 'last', ''), 'typed meanwhile');
+  assert.strictEqual(H.afterResend(null, 'last', 'd'), 'd');
+});
+
 test('the keys are in the cheat sheet and the page loads history.js', () => {
   assert.ok(S.SHORTCUTS.some((x) => x.keys.includes('Up') && x.keys.includes('Down')));
   const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
