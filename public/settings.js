@@ -31,6 +31,8 @@
       return closeSettings();
     }
     await loadBackups();
+    S.orphansLoaded = false; // loaded when the Server group is shown, not here
+    await loadSecurity();
     S.remount = S.group === 'account' ? 'spend' : S.group;
     renderSettings();
     if (S.group === 'account') loadAccount();
@@ -48,6 +50,10 @@
 
   function renderSettings() {
     if (!S.data) return;
+    if (S.group === 'server' && !S.query && !S.orphansLoaded) {
+      S.orphansLoaded = true;
+      loadOrphans().then(renderSettings);
+    }
     const counts = {};
     for (const d of S.data.settings) if (visible({ ...d, group: d.group })) counts[d.group] = (counts[d.group] || 0) + 1;
     $('setGroups').innerHTML = S.data.groups
@@ -70,7 +76,7 @@
       if (S.group === 'account') html += accountHtml() + '<div data-mount="spend"></div>';
       if (S.group === 'ccfiles') html += '<div data-mount="ccfiles"></div>';
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
-      if (S.group === 'server') html += dataActionsHtml() + backupsHtml();
+      if (S.group === 'server') html += dataActionsHtml() + backupsHtml() + orphansHtml() + securityHtml();
       if (S.group === 'alerts') html += '<div class="set-row" id="pushRow"></div>';
       if (S.group === 'alerts') html += `<div class="set-row"><div class="set-label"><label>Test</label><p>Send a sample alert to the address above, to check it arrives.</p></div><div class="set-control"><button class="set-btn" data-test-alert>Send a test alert</button></div></div>`;
     }
@@ -265,6 +271,68 @@
       ${rows ? `<ul class="sched-list">${rows}</ul>` : '<p class="muted">No backups yet.</p>'}${kept}`;
   }
 
+  /* ---------- devices and the audit log ---------- */
+  async function loadSecurity() {
+    try {
+      S.devices = await api('devices');
+      S.audit = (await api('audit?limit=30')).events;
+    } catch {
+      S.devices = S.audit = null;
+    }
+  }
+  function securityHtml() {
+    if (!S.devices || !S.audit) return '';
+    const when = (t) => new Date(t).toLocaleString();
+    const devs = S.devices.devices
+      .map((d) => `<li data-device="${esc(d.id)}">${esc(d.label)}${d.current ? ' (this device)' : ''} · ${esc(d.address || 'address unknown')} · first seen ${esc(when(d.firstSeen))} · last seen ${esc(when(d.lastSeen))} <button class="set-btn" data-device-revoke>${d.current ? 'Sign out' : 'Revoke'}</button></li>`)
+      .join('');
+    const evs = S.audit
+      .map((e) => `<li>${esc(when(Date.parse(e.ts)))} · <b>${esc(e.type)}</b> · ${esc(e.actor)}${e.ip ? ` · ${esc(e.ip)}` : ''}${Object.keys(e.detail || {}).length ? ` · <span class="muted">${esc(Object.entries(e.detail).map(([k, v]) => `${k}: ${v}`).join(', '))}</span>` : ''}</li>`)
+      .join('');
+    const v = S.auditResult;
+    const result = v ? `<p role="status">${v.ok ? `Verified: ${v.records} record${v.records === 1 ? '' : 's'} in ${v.files} file${v.files === 1 ? '' : 's'}, chain intact.` : `Broken: ${esc(v.broken.file)}, line ${v.broken.line}. ${esc(v.broken.reason)}`}</p>` : '';
+    return `<h3 class="set-sub">Devices and audit log</h3>
+      <div class="set-row"><div class="set-label"><label>Signed-in devices</label><p>${S.devices.enabled ? 'Each browser that logged in with the password. Revoking one signs it out at once.' : 'No password is set, so there are no logins to list.'}</p></div></div>
+      ${devs ? `<ul class="sched-list">${devs}</ul>` : '<p class="muted">No devices.</p>'}
+      <div class="set-row"><div class="set-label"><label>Audit log</label><p>Logins, share links, approvals, settings changes and Stop everything, each linked to the one before so any edit shows. Secrets are never recorded.</p></div>
+        <div class="set-control"><button class="set-btn" data-audit-verify>Verify</button></div></div>
+      ${result}${evs ? `<ul class="sched-list">${evs}</ul>` : '<p class="muted">Nothing recorded yet.</p>'}`;
+  }
+
+  /* ---------- leftover worktrees and branches ---------- */
+  async function loadOrphans() {
+    try {
+      S.orphans = (await api('orphans')).items;
+    } catch {
+      S.orphans = null;
+    }
+  }
+  function orphansHtml() {
+    const items = S.orphans;
+    if (!items) return '';
+    const ago = (t) => (t ? new Date(t).toLocaleDateString() : 'unknown');
+    const size = (z) => (z ? `${z.atLeast ? 'at least ' : ''}${z.bytes >= 1048576 ? `${(z.bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(z.bytes / 1024))} KB`}` : '');
+    const rows = items
+      .map((i) => {
+        const bits = [
+          i.kind === 'worktree' ? (i.missing ? 'worktree (folder missing)' : 'worktree') : 'branch only',
+          i.lastCommit ? `last commit ${ago(i.lastCommit.at)}: ${i.lastCommit.subject}` : 'no commits',
+          i.ahead == null ? '' : `${i.ahead} ahead, ${i.behind} behind ${i.base}`,
+          i.dirty ? `${i.dirty} uncommitted file${i.dirty === 1 ? '' : 's'}` : i.kind === 'worktree' && !i.missing ? 'clean' : '',
+          size(i.size),
+        ].filter(Boolean);
+        return `<li data-orphan="${esc(i.id)}"><b>${esc(i.branch || i.path)}</b> in ${esc(i.repoName)}${i.path ? ` <span class="muted">${esc(i.path)}</span>` : ''}<br><span class="muted">${bits.map(esc).join(' · ')}</span><br>
+          <button class="set-btn" data-orphan-act="adopt" ${i.missing ? 'disabled' : ''}>Adopt as a chat</button>
+          <button class="set-btn" data-orphan-act="archive">Archive</button>
+          <button class="set-btn danger" data-orphan-act="delete">Delete</button></li>`;
+      })
+      .join('');
+    return `<h3 class="set-sub">Leftover worktrees and branches</h3>
+      <div class="set-row"><div class="set-label"><label>Not owned by a chat</label><p>Worktrees and ide/ branches in your repositories that no chat uses. Adopt starts a chat in one. Archive keeps its commits (and any uncommitted files) under a ref in the repository, then removes it. Delete only works when it is clean and already merged.</p></div>
+        <div class="set-control"><button class="set-btn" data-orphans-refresh>Refresh</button></div></div>
+      ${rows ? `<ul class="sched-list">${rows}</ul>` : '<p class="muted">Nothing left over.</p>'}`;
+  }
+
   /* ---------- saving ---------- */
   async function save(key, value) {
     const d = S.data.settings.find((x) => x.key === key);
@@ -406,6 +474,48 @@
       e.preventDefault();
       closeSettings();
       return open(t.dataset.openSession);
+    }
+    if (t.matches('[data-device-revoke]')) {
+      const id = t.closest('[data-device]').dataset.device;
+      if (!confirm('Sign this device out?')) return;
+      try {
+        const r = await api('devices', { body: { action: 'revoke', id } });
+        if (r.current) return location.reload();
+        await loadSecurity();
+      } catch (err) {
+        toast(err.message);
+      }
+      return renderSettings();
+    }
+    if (t.matches('[data-audit-verify]')) {
+      try {
+        S.auditResult = await api('audit/verify');
+      } catch (err) {
+        return toast(err.message);
+      }
+      return renderSettings();
+    }
+    if (t.matches('[data-orphans-refresh]')) {
+      await loadOrphans();
+      return renderSettings();
+    }
+    if (t.matches('[data-orphan-act]')) {
+      const act = t.dataset.orphanAct;
+      const id = t.closest('[data-orphan]').dataset.orphan;
+      if (act === 'archive' && !confirm('Archive this? Its commits and uncommitted files are kept under a ref in the repository, then the worktree and branch are removed.')) return;
+      if (act === 'delete' && !confirm('Delete this? It is only deleted if it is clean and already merged.')) return;
+      try {
+        const r = await api('orphans', { body: { action: act, id } });
+        S.orphans = r.items;
+        toast(act === 'archive' ? `Archived. Kept as ${r.refs.join(', ')}` : act === 'adopt' ? 'Adopted as a new chat' : 'Deleted');
+        if (act === 'adopt') {
+          closeSettings();
+          return open(r.id);
+        }
+      } catch (err) {
+        toast(err.message);
+      }
+      return renderSettings();
     }
     if (t.matches('[data-backup-now]')) {
       try {

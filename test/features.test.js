@@ -117,7 +117,9 @@ test('worktrees: create, refuse dirty merge, merge, report conflicts, remove', a
   await assert.rejects(worktree.merge(wt), /uncommitted/);
   await gitlib.commit(wt.path, 'Add b');
   const r = await worktree.merge(wt, 'Merge chat 12');
-  assert.deepStrictEqual(r, { merged: 1, into: 'main' });
+  assert.strictEqual(r.merged, 1);
+  assert.strictEqual(r.into, 'main');
+  assert.ok(r.undo && r.undo.mergeCommit && r.undo.preHead);
   assert.ok(fs.existsSync(path.join(dir, 'b.txt')));
 
   // A conflicting change on both sides is aborted, leaving main untouched.

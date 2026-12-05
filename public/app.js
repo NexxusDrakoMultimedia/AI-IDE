@@ -177,7 +177,7 @@ function renderChat() {
   if (!s) {
     $('chatHead').innerHTML = '';
     $('asked').hidden = true;
-    $('transcript').innerHTML = '';
+    paintTranscript($('transcript'), null);
     $('ctxLabel').textContent = '';
     $('ctxFill').style.width = '0';
     document.title = $('windowTitle').textContent = `AI IDE — Build ${ui.build}`;
@@ -204,9 +204,7 @@ function renderChat() {
 
   const box = $('transcript');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  const openMore = new Set([...box.querySelectorAll('.sg[data-sg] .sg-more[open]')].map((d) => d.closest('.sg').dataset.sg));
-  box.innerHTML = s.transcript.map(item).join('');
-  openMore.forEach((id) => box.querySelector(`.sg[data-sg="${id}"] .sg-more`)?.setAttribute('open', ''));
+  paintTranscript(box, s);
   if (atBottom || ui.stick) box.scrollTop = box.scrollHeight;
   ui.stick = false;
 
@@ -215,6 +213,156 @@ function renderChat() {
   $('ctxLabel').textContent = `Context ${pct}% (${kTok(s.context.used)}/${kTok(s.context.total)})`;
   afterRenderChat(s);
   $('input').placeholder = working ? 'Claude is working. Type and press Return any time; it reads it next.' : `Message ${num(s)}: ${s.title}`;
+}
+/* ---------- transcript: incremental paint and windowing ---------- */
+// Each item is rendered to an HTML string; only items whose string changed touch the page, so
+// text selection, open <details> and scroll position survive a streaming reply. Long chats show
+// only the newest items until "Show earlier" is pressed (TranscriptDiff, transcript-diff.js).
+const tr = { id: null, entries: [], extra: new Map() };
+function trNodes(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html; // html comes from item(), which escapes everything it embeds
+  tpl.content.querySelectorAll('details').forEach((d) => (d.dataset.init = d.open ? '1' : '0'));
+  return [...tpl.content.childNodes];
+}
+function trFirstNode(from) {
+  for (let i = from; i < tr.entries.length; i++) if (tr.entries[i].nodes.length) return tr.entries[i].nodes[0];
+  return null;
+}
+// Character offsets of the selection within one entry's nodes, or null when it is elsewhere.
+function trSelection(nodes) {
+  const sel = getSelection();
+  if (!sel || !sel.rangeCount || sel.isCollapsed) return null;
+  const r = sel.getRangeAt(0);
+  const within = (n) => nodes.some((x) => x === n || x.contains(n));
+  if (!within(r.startContainer) || !within(r.endContainer)) return null;
+  const off = (container, offset) => {
+    let total = 0;
+    for (const root of nodes) {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (w.nextNode()) {
+        if (w.currentNode === container) return total + offset;
+        total += w.currentNode.nodeValue.length;
+      }
+      if (root === container) return total;
+    }
+    return total;
+  };
+  return { start: off(r.startContainer, r.startOffset), end: off(r.endContainer, r.endOffset) };
+}
+function trRestoreSelection(nodes, pos) {
+  const at = (target) => {
+    let total = 0;
+    let lastNode = null;
+    for (const root of nodes) {
+      const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (w.nextNode()) {
+        const len = w.currentNode.nodeValue.length;
+        if (target <= total + len) return [w.currentNode, target - total];
+        total += len;
+        lastNode = w.currentNode;
+      }
+    }
+    return lastNode ? [lastNode, lastNode.nodeValue.length] : null;
+  };
+  const a = at(pos.start);
+  const b = at(pos.end);
+  if (!a || !b) return;
+  const r = document.createRange();
+  r.setStart(a[0], a[1]);
+  r.setEnd(b[0], b[1]);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+function trPlace(box, nodes, before) {
+  for (const n of nodes) box.insertBefore(n, before);
+}
+function trDrop(nodes) {
+  for (const n of nodes) n.remove();
+}
+function paintTranscript(box, s) {
+  if (!s) {
+    box.textContent = '';
+    tr.id = null;
+    tr.entries = [];
+    return;
+  }
+  if (tr.id !== s.id) {
+    box.textContent = '';
+    tr.id = s.id;
+    tr.entries = [];
+  }
+  const total = s.transcript.length;
+  const from = TranscriptDiff.windowStart(total, tr.extra.get(s.id));
+  const next = [];
+  if (from > 0) next.push({ key: 'earlier', html: `<div class="show-earlier"><button type="button" class="mini-btn" data-show-earlier>Show earlier (${from} hidden)</button></div>` });
+  for (let i = from; i < total; i++) next.push({ key: TranscriptDiff.keyOf(s.transcript[i], i), html: item(s.transcript[i], i) });
+  const ops = TranscriptDiff.diff(tr.entries, next);
+  const index = (key) => tr.entries.findIndex((e) => e.key === key);
+  for (const o of ops) {
+    if (o.op === 'remove') {
+      const i = index(o.key);
+      trDrop(tr.entries[i].nodes);
+      tr.entries.splice(i, 1);
+    } else if (o.op === 'update') {
+      const e = tr.entries[index(o.key)];
+      const sel = trSelection(e.nodes);
+      // Carry over details the reader opened or closed by hand.
+      const touched = e.nodes.flatMap((n) => (n.querySelectorAll ? [...(n.matches && n.matches('details') ? [n] : []), ...n.querySelectorAll('details')] : []));
+      const state = touched.map((d) => (d.dataset.init !== (d.open ? '1' : '0') ? d.open : null));
+      const fresh = trNodes(o.html);
+      const freshDetails = fresh.flatMap((n) => (n.querySelectorAll ? [...(n.matches && n.matches('details') ? [n] : []), ...n.querySelectorAll('details')] : []));
+      if (freshDetails.length === touched.length) state.forEach((v, k) => v !== null && (freshDetails[k].open = v));
+      trPlace(box, fresh, e.nodes.length ? e.nodes[0] : trFirstNode(index(o.key) + 1));
+      trDrop(e.nodes);
+      e.nodes = fresh;
+      e.html = o.html;
+      if (sel) trRestoreSelection(fresh, sel);
+    } else if (o.op === 'insert') {
+      const at = o.before === null ? tr.entries.length : index(o.before);
+      const nodes = trNodes(o.html);
+      trPlace(box, nodes, trFirstNode(at));
+      tr.entries.splice(at, 0, { key: o.key, html: o.html, nodes });
+    } else if (o.op === 'move') {
+      const [e] = tr.entries.splice(index(o.key), 1);
+      const at = o.before === null ? tr.entries.length : index(o.before);
+      trPlace(box, e.nodes, trFirstNode(at));
+      tr.entries.splice(at, 0, e);
+    }
+  }
+}
+// Show items that are hidden above the window, keeping what the reader is looking at in place.
+function showEarlier(count) {
+  const s = ui.sessions.get(ui.active);
+  if (!s) return;
+  const box = $('transcript');
+  const before = box.scrollHeight - box.scrollTop;
+  tr.extra.set(s.id, (tr.extra.get(s.id) || 0) + (count || TranscriptDiff.STEP));
+  ui.stick = false;
+  renderChat();
+  box.scrollTop = box.scrollHeight - before;
+}
+// Make sure transcript item `i` is on the page (for jumps from search and "You asked").
+function revealItem(i) {
+  const s = ui.sessions.get(ui.active);
+  if (!s || document.getElementById('t' + i)) return;
+  const need = TranscriptDiff.extraToShow(s.transcript.length, i);
+  if (need > (tr.extra.get(s.id) || 0)) {
+    tr.extra.set(s.id, need);
+    ui.stick = false;
+    renderChat();
+  }
+}
+// Put every item of the open chat on the page (Find reads the page, so it needs them all).
+// Returns true when items were hidden and the transcript was drawn again.
+function revealAll() {
+  const s = ui.sessions.get(ui.active);
+  if (!s || TranscriptDiff.windowStart(s.transcript.length, tr.extra.get(s.id)) <= 0) return false;
+  tr.extra.set(s.id, s.transcript.length);
+  ui.stick = false;
+  renderChat();
+  return true;
 }
 function rememberedText(s) {
   const r = s.sessionPerms;
@@ -227,7 +375,9 @@ function rememberedText(s) {
 function worktreeBar(s) {
   const w = s.worktree;
   if (!w) return '';
-  if (w.removed) return `<div class="wt-bar off">🌿 Worked in its own worktree on <code>${esc(w.branch)}</code>; the worktree has been removed.</div>`;
+  const mu = s.mergeUndo && !s.mergeUndo.undone ? s.mergeUndo : null;
+  const undoBtn = mu ? `<button class="wt-btn" data-wt="undo-merge" ${s.status === 'working' ? 'disabled' : ''} title="Put ${esc(mu.into)} back to how it was before this merge. Uncommitted changes in the main checkout are kept.">Undo merge</button>` : '';
+  if (w.removed) return `<div class="wt-bar off">🌿 Worked in its own worktree on <code>${esc(w.branch)}</code>; the worktree has been removed.<span class="grow"></span>${undoBtn}</div>`;
   const st = ui.wt.get(s.id);
   const bits = !st ? 'checking…' : !st.exists ? 'folder missing' : [st.ahead ? `${st.ahead} commit${st.ahead === 1 ? '' : 's'} to merge` : 'nothing to merge yet', st.uncommitted ? `${st.uncommitted} uncommitted` : '', st.behind && st.ahead ? `${w.baseBranch} has ${st.behind} newer` : ''].filter(Boolean).join(' · ');
   const busy = s.status === 'working' ? 'disabled title="Wait for the turn to end"' : '';
@@ -235,6 +385,7 @@ function worktreeBar(s) {
     <span class="grow"></span>
     ${syncBits(s, st, busy)}
     ${w.baseBranch ? `<button class="wt-btn" data-wt="merge" ${busy} ${st && st.ahead && !st.uncommitted && !(st.sync && st.sync.merging) ? '' : 'disabled'}>Merge into ${esc(w.baseBranch)}</button>` : ''}
+    ${undoBtn}
     <button class="wt-btn" data-wt="remove" ${busy}>Remove worktree…</button></div>`;
 }
 async function refreshWorktree(s) {
@@ -253,6 +404,24 @@ async function worktreeAction(act) {
   const st = ui.wt.get(s.id) || {};
   let body = { action: act };
   if (act === 'merge' && !confirm(`Merge ${st.ahead} commit${st.ahead === 1 ? '' : 's'} from ${w.branch} into ${w.baseBranch} in ${w.base}?`)) return;
+  if (act === 'undo-merge') {
+    const u = s.mergeUndo;
+    if (!u || !confirm(`Undo the merge into ${u.into}? ${u.into} goes back to how it was before (${String(u.preHead).slice(0, 8)}). Uncommitted changes in ${u.top} are kept, and the merged commits are kept under refs/ide/undone/.`)) return;
+    try {
+      try {
+        await api(`sessions/${s.id}/worktree`, { body: { action: act } });
+      } catch (e) {
+        if (e.code !== 'moved' || !confirm(e.message)) throw e.code === 'moved' ? Object.assign(new Error('Nothing was undone'), { quiet: true }) : e;
+        await api(`sessions/${s.id}/worktree`, { body: { action: act, force: true } });
+      }
+      toast(`Undid the merge into ${u.into}`);
+      refreshRepos();
+      refreshWorktree(s);
+    } catch (e) {
+      toast(e.message);
+    }
+    return;
+  }
   if (act === 'remove') {
     const msg = st.uncommitted
       ? `The worktree has ${st.uncommitted} uncommitted file${st.uncommitted === 1 ? '' : 's'}. Removing it deletes them. Remove anyway?`
@@ -288,7 +457,7 @@ function item(t, i) {
     case 'approval':
       return approvalCard(t);
     case 'assistant':
-      return `<div class="t-assistant${t.live ? ' live' : ''}" id="t${i}">${md(t.text)}${t.live ? '<span class="cursor"></span>' : ''}</div>`;
+      return `<div class="t-assistant${t.live ? ' live' : ''}" id="t${i}">${Markdown.render(t.text)}${t.live ? '<span class="cursor"></span>' : ''}</div>`;
     case 'steps':
       return `<details class="t-steps" id="t${i}" ${t.live ? 'open' : ''}><summary><span class="chev">⌄</span><span class="ok">${t.live ? '…' : '✓'}</span>${t.items.length} step${t.items.length === 1 ? '' : 's'} · ${esc(t.label)} · ${clock(t.at)}</summary><ul>${t.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
     case 'hooks':
@@ -652,9 +821,7 @@ async function enableNotifications() {
 }
 // Compare the old and new copy of a session and tell you what changed, if you are elsewhere.
 function notifyChange(prev, s) {
-  if (!prev || !ui.settings.notify || !canNotify() || Notification.permission !== 'granted') return;
-  const looking = !document.hidden && document.hasFocus() && s.id === ui.active && $('settings').hidden;
-  if (looking) return;
+  if (!prev) return;
   let title = null;
   let body = '';
   if ((s.needsApproval || 0) > (prev.needsApproval || 0)) {
@@ -670,6 +837,11 @@ function notifyChange(prev, s) {
     body = lastReply(s) || s.title;
   }
   if (!title) return;
+  // Screen readers hear it whether or not browser notifications are on.
+  say(`${title}: ${s.title}`, /approval|error/.test(title));
+  if (!ui.settings.notify || !canNotify() || Notification.permission !== 'granted') return;
+  const looking = !document.hidden && document.hasFocus() && s.id === ui.active && $('settings').hidden;
+  if (looking) return;
   const n = new Notification(`${title} · ${s.title}`, { body: body.slice(0, 180), tag: `ide-${s.id}` });
   n.onclick = () => {
     window.focus();
@@ -715,6 +887,7 @@ function paletteCommands() {
   if (s) {
     cmds.push(
       { label: 'Write a fresh Prompt Miner summary', run: mine },
+      ...(PromptHistory.prompts(s.transcript).length ? [{ label: 'Resend last message', hint: 'send your last prompt again', run: () => resendLast() }] : []),
       { label: 'Compact this chat', run: () => $('compact').click() },
       { label: s.pinned ? 'Unpin this chat' : 'Pin this chat', run: () => api(`sessions/${s.id}/patch`, { body: { pinned: !s.pinned } }) },
       { label: s.status === 'closed' ? 'Reopen this chat' : 'Close this chat', run: () => api(`sessions/${s.id}/patch`, { body: { status: s.status === 'closed' ? 'ready' : 'closed' } }) },
@@ -972,16 +1145,61 @@ async function addImages(files) {
 function renderAttachments() {
   const box = $('attach');
   box.hidden = !ui.attachments.length;
-  box.innerHTML = ui.attachments.map((a, i) => `<span class="att"><img src="${a.url}" alt="${esc(a.name)}"><button data-unattach="${i}" title="Remove">×</button></span>`).join('');
+  box.innerHTML = ui.attachments.map((a, i) => `<span class="att"><img src="${a.url}" alt="${esc(a.name)}"><button data-unattach="${i}" title="Remove" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('');
   $('send').classList.toggle('ready', !!($('input').value.trim() || ui.attachments.length));
 }
-function toast(msg) {
+// Announce text to screen readers. Polite waits its turn; assertive interrupts (approvals, errors).
+function say(msg, assertive) {
+  const el = $(assertive ? 'liveAssertive' : 'livePolite');
+  if (!el) return;
+  el.textContent = '';
+  setTimeout(() => { el.textContent = String(msg); }, 30); // a changed node is what gets read
+}
+function toast(msg, kind) {
+  let host = $('toasts');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toasts';
+    document.body.appendChild(host);
+  }
   const el = document.createElement('div');
-  el.textContent = msg;
-  el.style.cssText = 'position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:var(--raised);border:1px solid var(--line-2);padding:8px 14px;border-radius:6px;z-index:20';
-  document.body.appendChild(el);
+  const bad = kind === 'error' || /^(could not|couldn.t|failed|error|can.t|cannot)\b/i.test(String(msg));
+  el.className = 'toast' + (bad ? ' bad' : '');
+  el.setAttribute('role', bad ? 'alert' : 'status');
+  el.textContent = (bad ? 'Error: ' : '') + msg; // a word as well as colour
+  host.appendChild(el);
   setTimeout(() => el.remove(), 3500);
 }
+// Dialogs: the browser gives focus back when a modal closes, but only if it was ours to take.
+// This makes it certain, and labels dialogs from their heading.
+const dialogOpener = new WeakMap();
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function showModalWithReturn() {
+  if (!this.open) dialogOpener.set(this, document.activeElement);
+  if (!this.hasAttribute('aria-modal')) this.setAttribute('aria-modal', 'true');
+  if (!this.hasAttribute('aria-label') && !this.hasAttribute('aria-labelledby')) {
+    const h = this.querySelector('h3, h2');
+    if (h) {
+      if (!h.id) h.id = `${this.id || 'dlg'}Heading`;
+      this.setAttribute('aria-labelledby', h.id);
+    }
+  }
+  return nativeShowModal.call(this);
+};
+document.addEventListener('close', (e) => {
+  if (!(e.target instanceof HTMLDialogElement)) return;
+  const back = dialogOpener.get(e.target);
+  dialogOpener.delete(e.target);
+  if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+}, true);
+// Icon-only buttons added at run time still get a name from their title.
+function labelIconButtons(root) {
+  for (const b of (root || document).querySelectorAll('button[title]:not([aria-label]), a[title]:not([aria-label])')) {
+    if (!/[A-Za-z0-9]/.test(b.textContent)) b.setAttribute('aria-label', b.title.replace(/\s*\(.*\)\s*$/, ''));
+  }
+}
+new MutationObserver(() => labelIconButtons()).observe(document.body, { childList: true, subtree: true });
+labelIconButtons();
 function showMenu(x, y, s) {
   const m = $('ctxmenu');
   m.innerHTML = `
@@ -1039,6 +1257,20 @@ function bind() {
     if (!r) return;
     e.preventDefault();
     showMenu(e.clientX, e.clientY, ui.sessions.get(r.dataset.id));
+  });
+  // Copy button on a code block in an assistant reply.
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-md-copy]');
+    if (!b) return;
+    const code = b.closest('.md-code')?.querySelector('code');
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      b.textContent = 'Copied';
+    } catch {
+      b.textContent = 'Copy failed';
+    }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.ctxmenu')) $('ctxmenu').hidden = true;
@@ -1113,6 +1345,7 @@ function bind() {
     if (w && !w.disabled) worktreeAction(w.dataset.wt);
   });
   $('transcript').addEventListener('click', (e) => {
+    if (e.target.closest('[data-show-earlier]')) return showEarlier();
     const ap = e.target.closest('[data-ap-act]');
     if (ap) return answerApproval(ap.dataset.apId, ap.dataset.apAct);
     const b = e.target.closest('[data-sg-act]');
@@ -1133,6 +1366,7 @@ function bind() {
   });
   $('asked').addEventListener('click', (e) => {
     const j = e.target.closest('[data-jump]');
+    if (j) revealItem(Number(j.dataset.jump));
     if (j) $('t' + j.dataset.jump)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
   $('minerBody').addEventListener('click', (e) => {

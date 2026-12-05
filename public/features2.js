@@ -360,6 +360,8 @@ function applyFind(scroll = true) {
   fd.hits = [];
   const q = fd.q.toLowerCase();
   if (q.length >= 2) {
+    // The page only holds the newest items of a long chat; search all of them.
+    if (revealAll()) clearMarks();
     // Open collapsed groups so matches inside are visible.
     const walker = document.createTreeWalker($('transcript'), NodeFilter.SHOW_TEXT);
     const nodes = [];

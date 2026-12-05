@@ -35,6 +35,8 @@ const checks = require('./lib/checks');
 const batch = require('./lib/batch');
 const overlap = require('./lib/overlap');
 const doctor = require('./lib/doctor');
+const resume = require('./lib/resume');
+const orphans = require('./lib/orphans');
 const dirs = require('./lib/dirs');
 const prlib = require('./lib/pr');
 const repoconf = require('./lib/repoconf');
@@ -58,6 +60,7 @@ const judge = require('./lib/judge');
 const report = require('./lib/report');
 const rules = require('./lib/rules');
 const share = require('./lib/share');
+const audit = require('./lib/audit');
 
 const config = require('./lib/config');
 const PORT = config.get('port');
@@ -344,7 +347,7 @@ function guard(req) {
 
 function run(bin, args, timeout = 10000) {
   return new Promise((resolve) =>
-    platform.execFileBin(bin, args, { timeout, env: process.env }, (err, stdout, stderr) =>
+    platform.execFileBin(bin, args, { timeout, env: platform.childEnv() }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout || '').trim(), err: err ? (err.code === 'ENOENT' ? `${bin} was not found` : String(stderr || err.message).trim().slice(0, 300)) : null })
     )
   );
@@ -418,22 +421,44 @@ async function api(req, res, url) {
       await new Promise((r) => setTimeout(r, ok ? 0 : auth.delayFor(ip)));
       if (!ok) {
         auth.failed(ip);
+        audit.recordLimited('login-failed', ip, { actor: 'anonymous', ip, detail: { device: auth.labelOf(req.headers['user-agent']) } });
         return json(res, 401, { error: 'Wrong password' });
       }
       auth.succeeded(ip);
-      auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
+      auth.setCookie(res, auth.newLogin(req.headers['user-agent'], ip), isHttps(req));
+      const newAddr = auth.noteAddress(ip, auth.labelOf(req.headers['user-agent']));
+      audit.record('login', { actor: 'user', ip, detail: { device: auth.labelOf(req.headers['user-agent']), newAddress: newAddr } });
       return json(res, 200, { ok: true });
     } finally {
       auth.end(ip);
     }
   }
   if (parts[0] === 'logout' && method === 'POST') {
+    if (auth.enabled() && auth.isLoggedIn(req)) audit.record('logout', { ip: req.socket.remoteAddress });
     auth.logout(req);
     auth.clearCookie(res);
     broadcast('ping', {}); // closes this browser's event streams
     return json(res, 200, { ok: true });
   }
 
+  if (parts[0] === 'devices') {
+    if (method === 'GET') return json(res, 200, { enabled: auth.enabled(), devices: auth.devices(req) });
+    if (method === 'POST') {
+      const body = await readBody(req, 2000);
+      if (body.action !== 'revoke') return json(res, 400, { error: 'Unknown action' });
+      const r = auth.revokeDevice(body.id, req);
+      if (!r) return json(res, 404, { error: 'That device is no longer signed in' });
+      audit.record('device-revoked', { ip: req.socket.remoteAddress, detail: { device: String(body.id).slice(0, 12), own: r.current } });
+      if (r.current) auth.clearCookie(res);
+      broadcast('ping', {}); // closes the revoked device's event streams
+      return json(res, 200, { ok: true, devices: auth.devices(req), current: r.current });
+    }
+    return json(res, 405, { error: 'Not allowed' });
+  }
+  if (parts[0] === 'audit' && method === 'GET') {
+    if (parts[1] === 'verify') return json(res, 200, audit.verify());
+    return json(res, 200, { events: audit.recent(url.searchParams.get('limit') || 30) });
+  }
   if (parts[0] === 'settings') {
     if (method === 'GET' && !parts[1]) return json(res, 200, settingsPayload());
     if (method === 'GET' && parts[1] === 'account') return json(res, 200, await account());
@@ -445,6 +470,7 @@ async function api(req, res, url) {
       const wasDemo = config.get('demo');
       try {
         config.update(body);
+        audit.record('settings-changed', { ip: req.socket.remoteAddress, detail: { keys: Object.keys(body) } }); // names only, never values
         // Turning automatic PR fixes back on lifts a pause left by Stop everything.
         if (body.prAutoFix === true) for (const x of store.sessions()) if (x.pr && x.pr.auto && x.pr.auto.paused) x.pr.auto = { ...x.pr.auto, paused: null };
       } catch (e) {
@@ -466,7 +492,8 @@ async function api(req, res, url) {
       if (passwordChange) {
         // Everyone logs in again with the new password; this browser stays logged in.
         auth.logoutAll();
-        if (auth.enabled()) auth.setCookie(res, auth.newLogin(req.headers['user-agent']), isHttps(req));
+        audit.record('devices-signed-out', { ip: req.socket.remoteAddress, detail: { reason: 'password changed' } });
+        if (auth.enabled()) auth.setCookie(res, auth.newLogin(req.headers['user-agent'], req.socket.remoteAddress), isHttps(req));
         broadcast('ping', {}); // closes event streams of browsers that were logged out
       }
       const payload = settingsPayload();
@@ -530,6 +557,23 @@ async function api(req, res, url) {
       else note = 'The preview proxy is not running (see the server log). Showing the port directly.';
     } else if (!local && isHttps(req) && !proxyUrl) note = `The preview opens on port ${previewStarted} over plain HTTP. Behind an HTTPS proxy, forward a second address to that port and set IDE_PREVIEW_URL.`;
     return json(res, 200, { direct: !proxied, proxyPort: proxied && !proxyUrl ? previewStarted : null, proxyUrl, note });
+  }
+  if (parts[0] === 'orphans') {
+    // Worktrees and ide/ branches no chat owns. Actions name an item by an id from the list, never a path.
+    if (method === 'GET') return json(res, 200, { items: await orphans.list() });
+    const body = await readBody(req, 5_000);
+    try {
+      if (body.action === 'adopt') {
+        const r = await orphans.adopt(body.id);
+        broadcast('session', r.session);
+        return json(res, 200, { adopted: true, id: r.session.id, items: await orphans.list() });
+      }
+      if (body.action === 'archive') return json(res, 200, { ...(await orphans.archive(body.id)), items: await orphans.list() });
+      if (body.action === 'delete') return json(res, 200, { ...(await orphans.remove(body.id)), items: await orphans.list() });
+    } catch (e) {
+      return json(res, e.status || 400, { error: e.message });
+    }
+    return json(res, 400, { error: 'Unknown action' });
   }
   if (parts[0] === 'state-backups') {
     // Rolling backups of state.json: list them, make one, restore one, dismiss the recovery notice.
@@ -603,7 +647,11 @@ async function api(req, res, url) {
     if (method === 'GET') return json(res, 200, { shares: share.list().map((x) => ({ ...x, chat: (store.get(x.sid) || {}).number || null, title: (store.get(x.sid) || {}).title || '' })) });
     const body = await readBody(req, 5000);
     try {
-      if (body.action === 'revoke') return share.revoke(String(body.id || '')), json(res, 200, { ok: true });
+      if (body.action === 'revoke') {
+        share.revoke(String(body.id || ''));
+        audit.record('share-revoked', { ip: req.socket.remoteAddress, detail: { id: String(body.id || '').slice(0, 16) } });
+        return json(res, 200, { ok: true });
+      }
     } catch (e) {
       return json(res, e.status || 400, { error: e.message });
     }
@@ -633,6 +681,11 @@ async function api(req, res, url) {
     const cwd = top || os.homedir();
     try {
       if (q.action === 'list') return json(res, 200, await claudeconfig.mcpList(cwd));
+      if (q.action === 'configured') {
+        // Names only. For a chat, the servers its own folder would load.
+        const chat = q.session ? store.get(String(q.session)) : null;
+        return json(res, 200, { servers: claudeconfig.mcpConfigured((chat && chat.cwd) || cwd), unattended: claudeconfig.parseAllow(config.get('unattendedMcp')) });
+      }
       if (q.action === 'add') return json(res, 200, { message: await claudeconfig.mcpAdd(cwd, q) });
       if (q.action === 'remove') return json(res, 200, { message: await claudeconfig.mcpRemove(cwd, q.name, q.scope) });
       return json(res, 400, { error: 'Unknown action' });
@@ -845,7 +898,7 @@ async function api(req, res, url) {
   }
   // GET only reads; the page marks the first-run check as seen once it has shown it.
   if (method === 'GET' && parts[0] === 'doctor' && !parts[1]) {
-    return json(res, 200, { ...(await doctor.check({ port: PORT, host: HOST })), firstRun: !store.load().doctorSeen });
+    return json(res, 200, { ...(await doctor.check({ port: PORT, host: HOST, orphans: await orphans.summary(), resume: resume.scan(store.sessions()) })), firstRun: !store.load().doctorSeen });
   }
   if (method === 'POST' && parts[0] === 'doctor' && parts[1] === 'seen') {
     store.load().doctorSeen = Date.now();
@@ -911,6 +964,7 @@ async function api(req, res, url) {
   }
   if (method === 'POST' && parts[0] === 'stop-all') {
     const body = await readBody(req);
+    audit.record('stop-everything', { ip: req.socket.remoteAddress, detail: { clearGrants: !!body.clearGrants } });
     return json(res, 200, await stopEverything({ clearGrants: !!body.clearGrants }));
   }
   if (method === 'POST' && parts[0] === 'batch') {
@@ -1057,6 +1111,11 @@ async function api(req, res, url) {
         if (body.effort && !efforts.includes(body.effort)) return json(res, 400, { error: 'Unknown effort' });
         prefs.effort = body.effort || null;
       }
+      if ('mcp' in body) {
+        if (body.mcp !== null && (!Array.isArray(body.mcp) || body.mcp.length > 100 || body.mcp.some((n) => typeof n !== 'string' || !claudeconfig.SERVER_NAME.test(n)))) return json(res, 400, { error: 'MCP servers must be a list of server names, or null for all' });
+        if (body.mcp === null) delete prefs.mcp;
+        else prefs.mcp = [...new Set(body.mcp)];
+      }
       try {
         Object.assign(prefs, cleanPersona(body));
       } catch (e) {
@@ -1067,7 +1126,7 @@ async function api(req, res, url) {
       broadcast('session', s);
       return json(res, 200, s);
     }
-    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch', 'followups', 'review', 'handoff', 'diffnotes', 'shot', 'waitfor', 'split', 'share', 'playbook'].includes(action)) {
+    if (method === 'POST' && ['setup', 'checks', 'sync', 'watchdog', 'pr', 'batch', 'followups', 'review', 'handoff', 'diffnotes', 'shot', 'waitfor', 'split', 'share', 'playbook', 'resume-repair'].includes(action)) {
       const body = await readBody(req, 200_000);
       try {
         const r = await sessionAction(s, action, body);
@@ -1148,7 +1207,7 @@ async function api(req, res, url) {
       try {
         await worktreeAction(s, body);
       } catch (e) {
-        return json(res, e.status || 409, { error: e.message, code: e.code || null, files: e.files || undefined, hits: e.hits, repo: e.repo, incomplete: e.incomplete || undefined, overlaps: e.overlaps, protected: e.protected, review: e.review });
+        return json(res, e.status || 409, { error: e.message, code: e.code || null, files: e.files || undefined, hits: e.hits, repo: e.repo, incomplete: e.incomplete || undefined, overlaps: e.overlaps, protected: e.protected, review: e.review, preflight: e.preflight });
       }
       store.save();
       broadcast('session', s);
@@ -1201,6 +1260,7 @@ async function api(req, res, url) {
           return json(res, 201, { id: f.id, number: f.number });
         } else if (action === 'approval') {
           runner.answer(s.id, String(body.id || ''), String(body.decision || ''), body.message);
+          audit.record('approval-decided', { ip: req.socket.remoteAddress, detail: { chat: s.number, decision: String(body.decision || '').slice(0, 20) } });
         } else if (action === 'stop') runner.stop(s.id);
         else if (action === 'compact') runner.send(s.id, '/compact');
         else if (action === 'suggestion') {
@@ -1275,6 +1335,7 @@ const OPEN_PATHS = new Set(['/login.html', '/login.js', '/styles.css', '/manifes
 // Approve or deny from a phone notification: the one-time link is the permission.
 const answerFromLink = (sid, aid, decision) => {
   runner.answer(sid, aid, decision, decision === 'deny' ? 'Denied from a notification.' : undefined);
+  audit.record('approval-link-used', { actor: 'approval-link', detail: { chat: (store.get(sid) || {}).number || null, decision } });
   const s = store.get(sid);
   if (s) {
     s.transcript.push({ kind: 'note', text: `${decision === 'allow' ? 'Allowed' : 'Denied'} from a notification.` });
@@ -1307,7 +1368,7 @@ const server = http.createServer((req, res) => {
   }
   let allowed = true;
   try {
-    allowed = !auth.enabled() || OPEN_PATHS.has(url.pathname) || auth.isLoggedIn(req);
+    allowed = !auth.enabled() || OPEN_PATHS.has(url.pathname) || auth.isLoggedIn(req, req.socket.remoteAddress);
   } catch {
     allowed = false; // fail closed
   }
@@ -1638,6 +1699,28 @@ async function wrapupAction(body) {
 // code the page can confirm and send back in body.force.
 const gateError = (message, code, extra = {}) => Object.assign(new Error(message), { code, status: 409 }, extra);
 async function worktreeAction(s, body) {
+  // Undo works on the main checkout, not on the chat's worktree, so it also works after Remove.
+  if (body.action === 'undo-merge') {
+    const u = s.mergeUndo;
+    if (!u || u.undone) throw gateError('There is no merge to undo', null, { status: 400 });
+    const sharing = store.sessions().filter((o) => o.mergeUndo && o.mergeUndo.mergeCommit === u.mergeCommit);
+    const busyOne = sharing.find((o) => runner.isRunning(o.id));
+    if (busyOne) throw gateError(busyOne.id === s.id ? 'Claude is working in this chat. Wait for the turn to end.' : `Claude is working in chat ${String(busyOne.number).padStart(4, '0')}, which shares this merge. Wait for its turn to end.`, 'BUSY');
+    let r;
+    try {
+      r = await worktree.undoMerge(u, { force: body.force === true });
+    } catch (e) {
+      throw Object.assign(e, { status: e.status || 409 });
+    }
+    for (const o of sharing) {
+      o.mergeUndo = { ...o.mergeUndo, undone: Date.now() };
+      if (o.id !== s.id) broadcast('session', o);
+    }
+    s.transcript.push({ kind: 'note', text: r.mode === 'revert' ? `Undid the merge into ${u.into} by adding a commit that reverses it. Later commits stay.` : `Undid the merge: ${u.into} is back at ${u.preHead.slice(0, 8)}. Uncommitted changes in the main checkout were kept. The merged commits are kept under refs/ide/undone/.` });
+    store.save();
+    broadcast('session', s);
+    return;
+  }
   if (!s.worktree || s.worktree.removed) throw gateError('This chat has no worktree', null, { status: 400 });
   // Forks share their original's worktree: every chat using it is affected.
   const peers = store.sessions().filter((o) => o.worktree && !o.worktree.removed && o.worktree.path === s.worktree.path);
@@ -1667,8 +1750,17 @@ async function worktreeAction(s, body) {
       if (fr && fr.fresh && s.review.verdict === 'blocking') throw gateError(`The second review found blocking problems: ${s.review.summary.slice(0, 300).replace(/[.\s]+$/, '')}. Merge anyway?`, 'review', { review: 'blocking' });
       if (config.get('reviewBeforeMerge') && !(fr && fr.fresh)) throw gateError(`${fr ? fr.reason : s.review && s.review.state === 'running' ? 'The second review is still running' : 'No second review has read these changes'}. Merge anyway?`, 'review', { review: 'missing' });
     }
+    if (!force.preflight && config.get('mergePreflight') && s.worktree.baseBranch) {
+      const p = await checks.preflight(s).catch((e) => ({ ok: false, log: e.message }));
+      if (!p.ok) throw gateError(`${p.conflict ? `Merging would conflict in ${(p.files || []).join(', ')}` : `The checks fail on the merged result (${p.command || 'checks'}${p.code != null ? `, exit code ${p.code}` : ''})`}. Merge anyway?`, 'preflight', { preflight: { conflict: !!p.conflict, log: String(p.log || '').slice(-2000) } });
+    }
     const r = await worktree.merge(s.worktree, `Merge chat ${String(s.number).padStart(4, '0')}: ${s.title}`);
-    s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}` });
+    // Every chat sharing the worktree gets the note, so Undo is there whichever one you are in.
+    for (const o of peers) {
+      o.mergeUndo = r.undo;
+      if (o.id !== s.id) broadcast('session', o);
+    }
+    s.transcript.push({ kind: 'note', text: `Merged ${r.merged} commit${r.merged === 1 ? '' : 's'} from ${s.worktree.branch} into ${r.into}. Undo merge puts ${r.into} back to ${r.undo.preHead.slice(0, 8)}.` });
     setImmediate(() => waitfor.merged(s));
   } else if (body.action === 'remove') {
     // The chats in this worktree can no longer rewind; give their snapshot refs back first.
@@ -1730,6 +1822,10 @@ async function sessionAction(s, action, body) {
       return r;
     }
     throw new Error('Unknown sync action');
+  }
+  if (action === 'resume-repair') {
+    runner.resumeRepair(s.id, String(body.cardId || ''), a);
+    return { ok: true };
   }
   if (action === 'watchdog') {
     if (a !== 'continue') throw new Error('Unknown watchdog action');
@@ -1871,12 +1967,17 @@ async function sessionAction(s, action, body) {
     throw new Error('Unknown split action');
   }
   if (action === 'share') {
-    if (a === 'create') return { share: share.create(s, { expires: body.expires, includeDiff: !!body.includeDiff, label: body.label }) };
+    if (a === 'create') {
+      const made = share.create(s, { expires: body.expires, includeDiff: !!body.includeDiff, label: body.label });
+      audit.record('share-created', { detail: { id: made.id, chat: s.number, expires: String(body.expires || '24h'), includeDiff: !!body.includeDiff } });
+      return { share: made };
+    }
     if (a === 'list') return { shares: share.list(s.id) };
     if (a === 'revoke') {
       const mine = share.list(s.id).some((x) => x.id === String(body.id || ''));
       if (!mine) throw Object.assign(new Error('That link no longer exists'), { status: 404 });
       share.revoke(String(body.id));
+      audit.record('share-revoked', { detail: { id: String(body.id).slice(0, 16), chat: s.number } });
       return { ok: true };
     }
     throw new Error('Unknown share action');
