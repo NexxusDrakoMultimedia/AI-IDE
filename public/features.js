@@ -439,6 +439,60 @@ async function saveSchedule(remove) {
   }
 }
 
+/* ---------- per-chat MCP allow-list ---------- */
+const mcpPick = { id: null, servers: [] };
+const mcpLimited = (s) => !!(s && s.prefs && Array.isArray(s.prefs.mcp));
+async function openMcpPick(s) {
+  mcpPick.id = s.id;
+  $('mcpPickError').textContent = '';
+  $('mcpPickList').textContent = 'Reading your configuration…';
+  $('mcpPickDialog').showModal();
+  try {
+    const r = await api('mcp', { body: { action: 'configured', session: s.id } });
+    mcpPick.servers = r.servers || [];
+    const chosen = new Set(mcpLimited(s) ? s.prefs.mcp : mcpPick.servers.filter((x) => x.approved !== false).map((x) => x.name));
+    $('mcpPickAll').checked = !mcpLimited(s);
+    $('mcpPickList').innerHTML = mcpPick.servers.length
+      ? mcpPick.servers.map((x, i) => `<label><input type="checkbox" data-mcp-i="${i}" ${chosen.has(x.name) && x.approved !== false ? 'checked' : ''} ${$('mcpPickAll').checked || x.approved === false ? 'disabled' : ''}> ${esc(x.name)} <span class="hint">${esc(x.scope)} · ${esc(x.type)}${x.approved === false ? ' · needs approval in Claude first' : ''}</span></label>`).join('')
+      : '<p class="muted">No MCP servers are configured for this folder.</p>';
+    $('mcpPickIntro').textContent = r.unattended ? 'Only the servers you tick are loaded in this chat’s turns. Unattended turns are also limited by the setting in Settings → Safety.' : 'Only the servers you tick are loaded in this chat’s turns. Nothing else is started.';
+  } catch (e) {
+    $('mcpPickList').textContent = '';
+    $('mcpPickError').textContent = e.message;
+  }
+}
+async function saveMcpPick() {
+  const all = $('mcpPickAll').checked;
+  const names = [...$('mcpPickList').querySelectorAll('[data-mcp-i]:checked')].map((b) => mcpPick.servers[Number(b.dataset.mcpI)].name);
+  try {
+    await api(`sessions/${mcpPick.id}/prefs`, { body: { mcp: all ? null : names } });
+    $('mcpPickDialog').close();
+  } catch (e) {
+    $('mcpPickError').textContent = e.message;
+  }
+}
+window.addEventListener('load', () => {
+  // afterRenderChat is defined by a later script, so wrap it once everything has loaded.
+  const afterRenderChat1 = afterRenderChat;
+  afterRenderChat = function (s) {
+    afterRenderChat1(s);
+    const bar = $('cbar');
+    if (!s || bar.hidden || s.demo) return;
+    let btn = document.getElementById('mcpBtn');
+    if (!btn) {
+      bar.insertAdjacentHTML('beforeend', '<button type="button" class="cbar-btn" id="mcpBtn" title="Choose which MCP servers this chat may use"></button>');
+      btn = document.getElementById('mcpBtn');
+    }
+    const on = mcpLimited(s);
+    btn.textContent = on ? `MCP servers (${s.prefs.mcp.length}) •` : 'MCP servers';
+    btn.classList.toggle('on', on);
+  };
+  document.addEventListener('click', (e) => {
+    const s = ui.sessions.get(ui.active);
+    if (s && e.target.closest('#mcpBtn')) openMcpPick(s);
+  });
+});
+
 /* ---------- wiring ---------- */
 function bindFeatures() {
   $('fileMention').onclick = () => {
@@ -486,6 +540,8 @@ function bindFeatures() {
   $('schedPlaybook').onchange = schedFields;
   $('schedSave').onclick = () => saveSchedule(false);
   $('schedRemove').onclick = () => saveSchedule(true);
+  $('mcpPickAll').onchange = () => $('mcpPickList').querySelectorAll('[data-mcp-i]').forEach((b) => (b.disabled = $('mcpPickAll').checked));
+  $('mcpPickSave').onclick = saveMcpPick;
   $('usageMeter').onclick = () => window.openSettings && window.openSettings('account');
 }
 bindFeatures();

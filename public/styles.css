@@ -166,7 +166,22 @@ mark { background: var(--gold); color: var(--on-accent); border-radius: 2px; }
 .asked .txt { margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 20px; }
 .asked .jump { position: absolute; right: 10px; top: 8px; color: var(--dim); }
 .transcript { flex: 1; overflow-y: auto; padding: 8px 14px 24px; line-height: 1.5; }
-.t-assistant { margin: 8px 0; white-space: pre-wrap; }
+.t-assistant { margin: 8px 0; }
+.t-assistant p, .t-assistant ul, .t-assistant ol, .t-assistant blockquote, .t-assistant .md-code, .t-assistant .md-h { margin: 0 0 8px; }
+.t-assistant > :last-child { margin-bottom: 0; }
+.t-assistant .md-h { font-family: var(--font-display); color: var(--text); line-height: 1.25; margin-top: 12px; }
+.t-assistant h1.md-h { font-size: 17px; } .t-assistant h2.md-h { font-size: 15px; } .t-assistant h3.md-h, .t-assistant h4.md-h, .t-assistant h5.md-h, .t-assistant h6.md-h { font-size: 13px; }
+.t-assistant ul, .t-assistant ol { padding-left: 22px; }
+.t-assistant blockquote { padding: 2px 12px; border-left: 3px solid var(--maroon); color: var(--text-soft); }
+.t-assistant a { color: var(--link); text-decoration: underline; }
+.t-assistant .md-code { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); overflow: hidden; }
+.t-assistant .md-code-h { display: flex; align-items: center; justify-content: space-between; padding: 2px 8px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-size: 11px; color: var(--faint); }
+.t-assistant .md-lang { font-family: var(--mono); }
+.t-assistant .md-copy { font: inherit; color: var(--text-soft); background: none; border: 1px solid var(--line-2); border-radius: 4px; padding: 0 8px; cursor: pointer; }
+.t-assistant .md-copy:hover { color: var(--text); border-color: var(--text-soft); }
+.t-assistant .md-copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.t-assistant pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre; }
+.t-assistant pre code { background: none; padding: 0; font-size: inherit; }
 .t-assistant code { font-family: var(--mono); background: var(--raised); padding: 0 4px; border-radius: 3px; font-size: 12px; }
 .t-user { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 10px 0; white-space: pre-wrap; position: relative; }
 .t-user .at { text-align: right; color: var(--faint); font-size: 11px; margin-top: 4px; }
@@ -910,3 +925,14 @@ tr.rp-all td { font-weight: 600; }
 .search-snip { font-size: 13px; color: var(--text); overflow-wrap: anywhere; margin-top: 2px; }
 .search-snip mark { background: transparent; color: var(--text); font-weight: 700; text-decoration: underline 2px var(--accent); }
 .hit-flash { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.show-earlier { text-align: center; padding: 8px 0; }
+
+/* Screen readers and reduced motion */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+#toasts { position: fixed; bottom: 90px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
+.toast { background: var(--raised); border: 1px solid var(--line-2); padding: 8px 14px; border-radius: 6px; }
+.toast.bad { border-color: var(--red); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

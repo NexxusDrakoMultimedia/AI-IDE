@@ -17,6 +17,7 @@
     { group: 'Chats', keys: ['Ctrl/Cmd+1 to 9'], label: 'Jump to the nth open tab' },
     { group: 'Chats', keys: ['Ctrl/Cmd+F'], label: 'Search chats' },
     { group: 'Chats', keys: ['Ctrl/Cmd+Shift+F'], label: 'Find in this chat' },
+    { group: 'Chats', keys: ['Up', 'Down'], label: 'Recall earlier messages in the message box (on its first or last line)' },
     { group: 'Chats', keys: ['Esc'], label: 'Stop the running turn' },
     { group: 'Other', keys: ['Ctrl+`'], label: 'Show or hide the terminal' },
     { group: 'Other', keys: ['Ctrl/Cmd+,'], label: 'Settings' },
@@ -94,8 +95,11 @@ if (typeof document !== 'undefined') {
     const order = Shortcuts.listOrder(sessions, groupOf, GROUPS, Date.now()).filter((o) => o.group !== 'archived' && o.group !== 'closed');
     const id = Shortcuts.pick(order, ui.active, act === 'prev' ? -1 : 1, act === 'waiting');
     e.preventDefault();
-    if (id) open(id);
-    else if (act === 'waiting') toast('Nothing else is waiting on you');
+    if (id) {
+      open(id);
+      const t = ui.sessions.get(id);
+      if (t) say(`Opened ${t.title}${t.needsApproval ? ', needs your approval' : t.status === 'waiting' ? ', waiting on you' : ''}`);
+    } else if (act === 'waiting') toast('Nothing else is waiting on you');
   });
   function openKeysSheet() {
     $('keysBody').innerHTML = Shortcuts.sheetHtml(esc);

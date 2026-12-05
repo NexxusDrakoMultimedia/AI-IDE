@@ -60,6 +60,7 @@
     if (!ui.sessions.has(h.chatId)) return toast('That chat is no longer there');
     open(h.chatId);
     ui.stick = false;
+    if (/^\d+$/.test(String(h.msgId))) revealItem(Number(h.msgId));
     requestAnimationFrame(() => {
       const el = $('t' + h.msgId);
       if (!el) return toast('Opened the chat; that message is not shown separately');

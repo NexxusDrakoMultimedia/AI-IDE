@@ -43,6 +43,12 @@ if (process.argv.includes('--json-schema')) {
   });
   return;
 }
+// FAKE_MISSING_SESSION=1: resuming fails as it does when the session file is gone.
+if (process.env.FAKE_MISSING_SESSION && process.argv.includes('--resume')) {
+  process.stdin.resume();
+  process.stderr.write(`No conversation found with session ID: ${process.argv[process.argv.indexOf('--resume') + 1]}\n`);
+  process.exit(1);
+}
 const readline = require('readline');
 const rl = readline.createInterface({ input: process.stdin });
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -71,10 +77,21 @@ function next() {
   const c = m.message.content;
   turns++;
   images = Array.isArray(c) ? c.filter((b) => b.type === 'image').length : 0;
-  if (turns === 1) out({ type: 'system', subtype: 'init', session_id: SID, model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: [{ name: 'docs', status: 'connected' }], slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
+  if (turns === 1) out({ type: 'system', subtype: 'init', session_id: SID, model: 'fake-model', tools: ['Read', 'Write', 'Bash'], mcp_servers: (process.env.FAKE_MCP_FAILED ? process.env.FAKE_MCP_FAILED.split(',') : []).map((name) => ({ name, status: 'failed' })).concat([{ name: 'docs', status: 'connected' }]), slash_commands: ['compact', 'review'], skills: ['pdf'], permissionMode: 'default', claude_code_version: '9.9.9' });
   if (process.env.FAKE_USAGE) out({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.42, resetsAt: 1900000000 } });
   const text = textOf(c);
   if (process.env.FAKE_ARGS_FILE) require('fs').appendFileSync(process.env.FAKE_ARGS_FILE, JSON.stringify(process.argv.slice(2)) + '\n');
+  // Records the --mcp-config file as it is while the turn runs, and its mode.
+  if (process.env.FAKE_MCP_DUMP && process.argv.includes('--mcp-config')) {
+    const f = process.argv[process.argv.indexOf('--mcp-config') + 1];
+    const fs = require('fs');
+    fs.writeFileSync(process.env.FAKE_MCP_DUMP, JSON.stringify({ file: f, mode: fs.statSync(f).mode & 0o777, text: fs.readFileSync(f, 'utf8') }));
+  }
+  // "envdump" writes this process's environment to FAKE_ENV_FILE as JSON.
+  if (/envdump/.test(text) && process.env.FAKE_ENV_FILE) {
+    require('fs').writeFileSync(process.env.FAKE_ENV_FILE, JSON.stringify(process.env));
+    return result('env dumped');
+  }
   // "edit:NAME=TEXT" writes a file in the folder and replies, so snapshots have something to rewind.
   const edit = /edit:(\S+?)=(\S+)/.exec(text);
   if (edit) {

@@ -62,6 +62,15 @@ function headExtras3(s) {
 
 /* ---------- the watchdog card ---------- */
 function itemExtra(t) {
+  if (t.kind === 'resume-repair') {
+    if (t.resolved) return `<div class="ap-done">Claude’s saved session was missing · ${t.resolved === 'briefing' ? 'continued in a new session with a summary' : 'tried again unchanged'}</div>`;
+    return `<div class="wd-card" data-resume-card="${esc(t.id)}">
+    <div class="ap-kind">SESSION NOT FOUND</div>
+    <div class="ap-title">Claude’s saved session for this chat is gone</div>
+    <div class="ap-sub">Your message was not sent and nothing in your folder changed. Continue in a new session with a short summary of this chat so far (credentials removed), or try again unchanged, for example if the session is only temporarily out of reach.</div>
+    <div class="ap-btns"><button class="ap-yes" data-resume-act="briefing" data-resume-id="${esc(t.id)}">Continue with a summary</button>
+      <button class="ap-no" data-resume-act="retry" data-resume-id="${esc(t.id)}">Try again unchanged</button></div></div>`;
+  }
   if (t.kind !== 'watchdog') return '';
   if (t.resolved) return `<div class="ap-done">Watchdog: ${esc(t.reason)} · continued</div>`;
   return `<div class="wd-card" data-wd="${esc(t.id)}">
@@ -243,8 +252,9 @@ async function mergeWithGates(s, body) {
     try {
       return await api(`sessions/${s.id}/worktree`, { body });
     } catch (e) {
-      if (e.code === 'checks' || e.code === 'overlap' || e.code === 'protected' || e.code === 'review') {
-        if (!confirm(e.message)) return null;
+      if (e.code === 'checks' || e.code === 'overlap' || e.code === 'protected' || e.code === 'review' || e.code === 'preflight') {
+        const tail = e.code === 'preflight' && e.preflight && e.preflight.log ? `\n\n${String(e.preflight.log).split('\n').slice(-12).join('\n')}` : '';
+        if (!confirm(e.message + tail)) return null;
         body.force[e.code] = true;
         continue;
       }
@@ -573,7 +583,7 @@ async function openDoctor({ auto = false } = {}) {
     other.addEventListener('close', () => setTimeout(() => !document.querySelector('dialog[open]') && openDoctor({ auto: true }), 0), { once: true });
     return;
   }
-  $('doctorBody').innerHTML = `${r.ok ? '<p>Everything is ready.</p>' : '<p>Some things need attention before chats can run.</p>'}<div class="doc-rows">${r.rows.map((x) => `<div class="doc-row ${x.ok ? 'ok' : x.warn ? 'warn' : 'bad'}"><span class="doc-ico">${x.ok ? '✓' : x.warn ? '?' : '✗'}</span><div><b>${esc(x.label)}</b><div class="muted">${esc(x.detail || '')}</div>${x.fix ? `<div class="doc-fix">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>`;
+  $('doctorBody').innerHTML = `${!r.ok ? '<p>Some things need attention before chats can run.</p>' : r.warn ? '<p>Some things need a look.</p>' : '<p>Everything is ready.</p>'}<div class="doc-rows">${r.rows.map((x) => `<div class="doc-row ${x.warn && !x.ok ? 'warn' : x.ok ? 'ok' : 'bad'}"><span class="doc-ico">${x.warn && !x.ok ? '?' : x.ok ? '✓' : '✗'}</span><div><b>${esc(x.label)}</b><div class="muted">${esc(x.detail || '')}</div>${x.fix ? `<div class="doc-fix">${esc(x.fix)}</div>` : ''}</div></div>`).join('')}</div>`;
   $('doctorDemo').hidden = r.ok || r.demo;
   if (auto) {
     $('doctorDialog').showModal();
@@ -755,6 +765,16 @@ function bindFeatures3() {
   $('transcript').addEventListener('click', (e) => {
     const w = e.target.closest('[data-wd-act]');
     if (w) watchdogAct(w);
+    const rr = e.target.closest('[data-resume-act]');
+    if (rr) {
+      const s = ui.sessions.get(ui.active);
+      if (!s) return;
+      rr.closest('.ap-btns').querySelectorAll('button').forEach((b) => (b.disabled = true));
+      api(`sessions/${s.id}/resume-repair`, { body: { action: rr.dataset.resumeAct, cardId: rr.dataset.resumeId } }).catch((err) => {
+        toast(err.message);
+        rr.closest('.ap-btns').querySelectorAll('button').forEach((b) => (b.disabled = false));
+      });
+    }
     if (e.target.closest('[data-doctor]')) openDoctor();
     const pr = e.target.closest('[data-protected-act]');
     if (pr) {
