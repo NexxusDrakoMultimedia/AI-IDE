@@ -425,6 +425,7 @@ const SPEND_KINDS = [
   ['miner', 'Prompt Miner', '#e3dcdc'],
   ['topic', 'Topic checks', '#9c8f8f'],
   ['commit', 'Commit messages', '#5e5252'],
+  ['pr', 'Pull request text', '#b3364a'],
 ];
 async function renderSpend(el, days = Number(localStorage.getItem('spendDays')) || 30) {
   el.innerHTML = '<div class="set-card"><i class="set-spin"></i> Loading spend history…</div>';
@@ -461,15 +462,24 @@ async function renderSpend(el, days = Number(localStorage.getItem('spendDays')) 
   const xLabels = d.days.map((day, i) => ((i % labelEvery === 0 && d.days.length - 1 - i >= labelEvery / 2) || i === d.days.length - 1 ? `<text x="${i === d.days.length - 1 ? W : padL + i * bw + bw / 2}" y="${H - 6}" text-anchor="${i === d.days.length - 1 ? 'end' : 'middle'}">${day.day.slice(5)}</text>` : '')).join('');
   const grid = ticks.map((t) => `<line x1="${padL}" x2="${W}" y1="${y(t)}" y2="${y(t)}" class="sp-grid"/><text x="${padL - 6}" y="${y(t) + 4}" text-anchor="end">${usd(t)}</text>`).join('');
   const budgetLine = d.budget ? `<line x1="${padL}" x2="${W}" y1="${y(d.budget)}" y2="${y(d.budget)}" class="sp-budget"/><text x="${W}" y="${y(d.budget) - 4}" text-anchor="end" class="sp-budget-t">daily budget ${usd(d.budget)}</text>` : '';
+  const f = d.forecast || {};
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const forecastLine = f.perHour > 0
+    ? `Pace ${usd(f.perHour)} an hour, about ${usd(f.projected)} by midnight.${f.budget ? (f.runsOutAt ? ` At this pace the budget runs out around ${clock(f.runsOutAt)}.` : f.over ? ' Over the budget by midnight.' : ' Within the budget for today.') : ''}`
+    : 'Not enough spend yet today to forecast.';
+  const num = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+  const modelRows = (d.models || []).map((m) => `<tr><td>${esc(m.model)}</td><td>${esc(m.effort || '–')}</td><td>${usd(m.usd)}</td><td>${num(m.input)}</td><td>${num(m.output)}</td><td>${num(m.cacheRead)}</td><td>${num(m.cacheWrite)}</td><td>${m.cacheHitRate == null ? '–' : `${Math.round(m.cacheHitRate * 100)}%`}</td></tr>`).join('');
   el.innerHTML = `<div class="set-card spend-hist">
       <div class="sp-head"><h3>Spend history</h3><span class="muted">Today ${usd(d.today)}${d.budget ? ` of ${usd(d.budget)} budget` : ''} · ${usd(d.total)} in ${days} days</span><span class="spacer"></span>
         <select id="spendDays">${[7, 30, 90].map((n) => `<option value="${n}" ${n === days ? 'selected' : ''}>${n} days</option>`).join('')}</select></div>
+      <p class="sp-forecast ${f.over ? 'bad-text' : 'muted'}">${f.over ? 'Warning: ' : ''}${esc(forecastLine)}</p>
       <div class="sp-legend">${SPEND_KINDS.map(([, label, c]) => `<span><i style="background:${c}"></i>${label}</span>`).join('')}</div>
       <div class="sp-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Estimated spend per day for the last ${days} days">${grid}${bars}${budgetLine}${xLabels}</svg><div class="sp-tip" id="spTip" hidden></div></div>
       <div class="sp-cols">
         <div><h4>By repository</h4>${d.repos.length ? `<ul class="spend-top">${d.repos.slice(0, 8).map((r) => `<li><span>${esc(r.repo)}</span><span>${usd(r.usd)}</span></li>`).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</div>
         <div><h4>Costliest chats</h4>${d.chats.length ? `<ul class="spend-top">${d.chats.map((c) => `<li>${c.number ? `<a href="#" data-goto="${c.id}">${String(c.number).padStart(4, '0')}: ${esc(c.title)}</a>` : esc(c.title)}<span>${usd(c.usd)}</span></li>`).join('')}</ul>` : '<p class="muted">Nothing yet.</p>'}</div>
       </div>
+      <details><summary>By model and effort</summary><table class="sp-table"><thead><tr><th>Model</th><th>Effort</th><th>Spend</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Cache hit</th></tr></thead><tbody>${modelRows || '<tr><td colspan="8">No spend recorded yet.</td></tr>'}</tbody></table><p class="muted">Tokens are counted from when this version started recording them. Cache hit is cache reads as a share of all input.</p></details>
       <details><summary>Table</summary><table class="sp-table"><thead><tr><th>Day</th>${SPEND_KINDS.map(([, l]) => `<th>${l}</th>`).join('')}<th>Total</th></tr></thead><tbody>${d.days
         .filter((x) => x.total)
         .reverse()

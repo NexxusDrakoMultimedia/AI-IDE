@@ -499,6 +499,7 @@ function openBatch() {
   $('batchError').textContent = '';
   if (!$('batchCwd').value) $('batchCwd').value = (s && (s.worktree ? s.worktree.baseCwd || s.worktree.base : s.cwd)) || '';
   countBatch();
+  if (window.fillBookSelect) fillBookSelect('batchPlaybook', $('batchCwd').value.trim(), $('batchPlaybook').value);
   $('batchDialog').showModal();
   $('batchTasks').focus();
 }
@@ -514,7 +515,7 @@ async function startBatch() {
   $('batchGo').disabled = true;
   try {
     const r = await api('batch', {
-      body: { tasks: $('batchTasks').value, cwd: $('batchCwd').value.trim() || undefined, concurrency: Number($('batchConc').value), mode: $('batchMode').value || undefined, model: $('batchModel').value.trim() || undefined, prefix: $('batchPrefix').value, worktree: $('batchWorktree').checked, unattended: $('batchUnattended').checked, instructions: $('batchInstr').value || undefined },
+      body: { tasks: $('batchTasks').value, cwd: $('batchCwd').value.trim() || undefined, concurrency: Number($('batchConc').value), mode: $('batchMode').value || undefined, model: $('batchModel').value.trim() || undefined, prefix: $('batchPrefix').value, playbook: $('batchPlaybook').value ? { id: $('batchPlaybook').value } : undefined, worktree: $('batchWorktree').checked, unattended: $('batchUnattended').checked, instructions: $('batchInstr').value || undefined },
     });
     $('batchDialog').close();
     $('batchTasks').value = '';
@@ -683,6 +684,8 @@ function openPrState(s) {
   const p = s.pr;
   showLog(`Pull request #${p.number}`, `<p><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></p><p class="muted">${esc(prText(p))}${p.polledAt ? ` · checked ${clock(p.polledAt)}` : ''}</p>
     ${(p.failing || []).length ? `<p>Failing: ${p.failing.map((f) => (f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.name)}</a>` : esc(f.name))).join(', ')}</p>` : ''}
+    <p><label>Automatic fixes <select data-pr-autofix>${[['', 'Use the Settings default'], ['on', 'On for this chat'], ['off', 'Off for this chat']].map(([v, l]) => `<option value="${v}"${(s.prAutoFix === true ? 'on' : s.prAutoFix === false ? 'off' : '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label></p>
+    ${p.auto && p.auto.paused ? `<p class="muted">Automatic fixes are paused: ${esc(p.auto.paused)} <button type="button" data-pr-resume>Resume</button></p>` : ''}
     <menu class="inline"><button type="button" data-pr="forget" title="Stop tracking this pull request here">Forget</button><span class="spacer"></span><button type="button" data-pr="poll">Check now</button>${p.checks && p.checks.fail ? '<button type="button" class="btn-primary" data-pr="send-failure">Send failure to Claude</button>' : ''}</menu>`);
   f3.logFor = { id: s.id, kind: 'pr' };
 }
@@ -753,6 +756,16 @@ function bindFeatures3() {
     const w = e.target.closest('[data-wd-act]');
     if (w) watchdogAct(w);
     if (e.target.closest('[data-doctor]')) openDoctor();
+    const pr = e.target.closest('[data-protected-act]');
+    if (pr) {
+      const s = ui.sessions.get(ui.active);
+      if (!s) return;
+      pr.disabled = true;
+      api(`sessions/${s.id}/protected-restore`, { body: { itemId: pr.dataset.protectedId, undo: pr.dataset.protectedAct === 'undo' } }).catch((err) => {
+        toast(err.message);
+        pr.disabled = false;
+      });
+    }
   });
   $('diffBody').addEventListener('click', async (e) => {
     const s = ui.sessions.get((f3.logFor && f3.logFor.id) || ui.active);
@@ -778,6 +791,11 @@ function bindFeatures3() {
         $('diffDialog').close();
         openRepoSettings(s);
       }
+      if (b.hasAttribute('data-pr-resume')) {
+        // Patching prAutoFix (unchanged) clears the pause and starts the attempts afresh.
+        await api(`sessions/${s.id}/patch`, { body: { prAutoFix: s.prAutoFix === undefined ? null : s.prAutoFix } });
+        return $('diffDialog').close();
+      }
       if (b.dataset.pr) {
         const r = await api(`sessions/${s.id}/pr`, { body: { action: b.dataset.pr } });
         if (b.dataset.pr === 'poll' && r.pr) openPrState({ ...s, pr: r.pr });
@@ -786,6 +804,13 @@ function bindFeatures3() {
     } catch (x) {
       toast(x.message);
     }
+  });
+  $('diffDialog').addEventListener('change', (e) => {
+    const sel = e.target.closest('[data-pr-autofix]');
+    const s = f3.logFor && ui.sessions.get(f3.logFor.id);
+    if (!sel || !s) return;
+    const v = sel.value === 'on' ? true : sel.value === 'off' ? false : null;
+    api(`sessions/${s.id}/patch`, { body: { prAutoFix: v } }).catch((x) => toast(x.message));
   });
   $('diffDialog').addEventListener('close', () => (f3.logFor = null));
   // Folder field: recent folders as you type, Browse for the rest.

@@ -58,7 +58,7 @@ let busy = false;
 function result(text) {
   cost += 0.001;
   out({ type: 'assistant', uuid: `msg-${SID}-${turns}`, message: { content: [{ type: 'text', text }] } });
-  out({ type: 'result', subtype: 'success', result: text, session_id: SID, total_cost_usd: cost });
+  out({ type: 'result', subtype: 'success', result: text, session_id: SID, total_cost_usd: cost, usage: { input_tokens: 100, output_tokens: 50, cache_read_input_tokens: 300, cache_creation_input_tokens: 100 } });
   busy = false;
   next();
 }

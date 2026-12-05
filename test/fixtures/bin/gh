@@ -19,9 +19,16 @@ if (a[0] === '--version') {
     process.exit(1);
   }
   out({ number: n, title: n === 7 ? 'Crash on empty input' : 'Add --json flag', body: 'Steps: run it with no input.\nKey: AKIA' + 'ABCDEFGHIJKLMNOP', url: `https://github.com/o/r/issues/${n}`, labels: [{ name: 'bug' }], author: { login: 'ann' }, comments: [{ author: { login: 'bob' }, body: 'Same here.' }] });
+} else if (a[0] === 'pr' && a[1] === 'view') {
+  // FAKE_GH_FAIL_RUN: the id of a failing Actions run; FAKE_GH_NO_THREADS=1 hides review threads.
+  const run = process.env.FAKE_GH_FAIL_RUN;
+  out({ state: 'OPEN', isDraft: false, reviewDecision: null, mergedAt: null, number: 1, url: a[2], statusCheckRollup: run ? [{ status: 'COMPLETED', conclusion: 'FAILURE', name: 'ci', detailsUrl: `https://github.com/o/r/actions/runs/${run}/job/1` }] : [{ status: 'COMPLETED', conclusion: 'SUCCESS', name: 'ci' }] });
+} else if (a[0] === 'run' && a[1] === 'view') {
+  process.stdout.write('test\tstep\t2026-01-01T00:00:00.0000000Z AssertionError: expected 1 to equal 2\n');
 } else if (a[0] === 'api' && a[1] === 'graphql') {
   const q = (a.find((x) => x.startsWith('query=')) || '').slice(6);
   if (/mutation/.test(q)) out({ data: {} });
+  else if (process.env.FAKE_GH_NO_THREADS) out({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
   else
     out({
       data: { repository: { pullRequest: { reviewThreads: { nodes: [
