@@ -134,7 +134,7 @@ test('adopt makes a chat attached to a worktree, and to a branch with no checkou
   store.remove(s.id);
   let [it] = (await orphans.list()).filter((i) => sameDir(i.repo, dir));
   const r = await orphans.adopt(it.id);
-  assert.strictEqual(r.session.worktree.path, s.worktree.path);
+  assert.ok(sameDir(r.session.worktree.path, s.worktree.path), 'the adopted chat points at the same folder');
   assert.strictEqual(r.session.worktree.branch, s.worktree.branch);
   assert.strictEqual((await orphans.list()).filter((i) => sameDir(i.repo, dir)).length, 0);
   // Branch only.
