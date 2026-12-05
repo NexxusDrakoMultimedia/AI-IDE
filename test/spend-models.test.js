@@ -50,13 +50,18 @@ test('forecast projects the day from the pace and warns once a day', () => {
   const midnightSoon = new Date();
   midnightSoon.setHours(23, 59, 59, 0);
   if (midnightSoon.getTime() - Date.now() < 3600e3) return; // too near midnight to test projection
+  // Record with a huge budget so nothing fires, then set the budget halfway between what is
+  // spent and where the day is heading. That holds at any time of day, unlike a fixed amount.
+  config.update({ dailyBudgetUsd: 10000 });
   spend.record({ kind: 'chat', usd: 1 });
   const f = spend.forecast();
-  assert.ok(f.perHour > 0.5 && f.projected > f.spent);
-  const fc = events.filter((e) => e.type === 'forecast');
-  assert.strictEqual(fc.length, f.projected > 10 ? 1 : 0);
-  spend.record({ kind: 'chat', usd: 0.01 });
-  assert.strictEqual(events.filter((e) => e.type === 'forecast').length, fc.length, 'only once a day');
+  assert.ok(f.perHour > 0.5 && f.projected > f.spent + 0.1);
+  assert.strictEqual(events.filter((e) => e.type === 'forecast').length, 0, 'no warning while the budget is far off');
+  config.update({ dailyBudgetUsd: f.spent + (f.projected - f.spent) / 2 });
+  spend.record({ kind: 'chat', usd: 0.001 });
+  assert.strictEqual(events.filter((e) => e.type === 'forecast').length, 1, 'warns when the pace points over the budget');
+  spend.record({ kind: 'chat', usd: 0.001 });
+  assert.strictEqual(events.filter((e) => e.type === 'forecast').length, 1, 'only once a day');
   config.update({ dailyBudgetUsd: 0 });
 });
 
