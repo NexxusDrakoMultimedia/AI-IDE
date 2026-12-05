@@ -411,6 +411,8 @@ function openSchedule(s) {
   $('schedTime').value = sc.time;
   $('schedDay').value = String(sc.day ?? 1);
   $('schedText').value = sc.text || '';
+  $('schedPlaybook').value = '';
+  if (window.fillBookSelect) fillBookSelect('schedPlaybook', s.cwd, sc.playbook && sc.playbook.id).then(schedFields);
   $('schedEnabled').checked = sc.enabled !== false;
   $('schedRemove').hidden = !s.schedule;
   $('schedError').textContent = '';
@@ -422,11 +424,12 @@ function schedFields() {
   const s = ui.sessions.get(ui.scheduling);
   const sc = s && s.schedule;
   $('schedNext').textContent = sc && sc.enabled && sc.nextRun ? `Next run ${new Date(sc.nextRun).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}${sc.lastRun ? ` · last ran ${new Date(sc.lastRun).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : ''}` : '';
+  $('schedTextLabel').textContent = $('schedPlaybook').value ? 'Task for the playbook (its {task})' : 'Message';
   $('schedHint').textContent = $('schedEvery').value === 'hourly' ? 'Only the minutes are used: it runs at that minute every hour.' : `Times are in the server’s time zone.`;
 }
 async function saveSchedule(remove) {
   const id = ui.scheduling;
-  const body = remove ? { remove: true } : { enabled: $('schedEnabled').checked, every: $('schedEvery').value, time: $('schedTime').value, day: Number($('schedDay').value), text: $('schedText').value };
+  const body = remove ? { remove: true } : { enabled: $('schedEnabled').checked, every: $('schedEvery').value, time: $('schedTime').value, day: Number($('schedDay').value), text: $('schedText').value, playbook: $('schedPlaybook').value ? { id: $('schedPlaybook').value } : null };
   try {
     await api(`sessions/${id}/schedule`, { body });
     $('schedDialog').close();
@@ -480,6 +483,7 @@ function bindFeatures() {
   $('termToggle').onclick = () => toggleTerminal();
   $('termOut').addEventListener('mouseup', () => !window.getSelection().toString() && $('termInput').focus());
   $('schedEvery').onchange = schedFields;
+  $('schedPlaybook').onchange = schedFields;
   $('schedSave').onclick = () => saveSchedule(false);
   $('schedRemove').onclick = () => saveSchedule(true);
   $('usageMeter').onclick = () => window.openSettings && window.openSettings('account');

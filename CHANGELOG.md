@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Playbooks can now live in a repository: put JSON files in `.ai-ide/playbooks/` and they appear beside your own in every playbook picker. They are checked on load (size, step count and shape), never run by themselves, and can be started from a schedule, a batch or issue chats as well as from a single chat.
+- Review can now mark files as viewed. Each chat remembers its marks in this browser, tied to that file’s diff, so a mark clears itself when the file changes. The header shows how many files you have viewed, and “Next unviewed” (or the `N` key, with `V` to mark the open file) jumps to the next file you haven’t looked at. Marks never change the diff or what Revert does.
+- Search all chat history: from the command palette (“Search all chat history…”), find what you or Claude said, tool output and notes across every chat, archived ones too. Results show a snippet with the match marked, ranked best first, and picking one opens the chat and scrolls to that message. Credentials in a snippet are redacted.
+- A chat’s pull request can now fix itself: with “Fix failing pull request checks and review comments” on (in Settings, or per chat; off by default), a failing GitHub check or a new review comment is sent back to Claude automatically, at most three times per pull request by default, and never the same run or comment twice. The spend limits, the watchdog and Stop everything still apply.
+- Spend is now broken down by model and effort, with input, output and cache tokens and the cache hit rate, in Settings → Account & usage. It also shows today’s pace, the end-of-day forecast and when the daily budget would run out, and sends one early alert a day when the pace points past the budget. Pull request text is now counted as its own kind of spend.
+- After each turn, any change to a protected path is flagged in the chat, however it was made (a shell command, a script, any tool), with a button to restore just those files from before the turn. A fresh snapshot is taken first so the restore can be undone, and nothing else is touched. Scheduled and other unattended turns also raise an alert.
+- Unattended turns are now blocked, with an alert and a clear warning in the chat, when no snapshot could be taken, so they can never run where they can’t be rewound. Turn on “Unattended turns without a snapshot” in Settings → Safety & watchdog to allow them. Chats you type into are not affected.
+- Only unattended turns (scheduled runs, pull request auto-fix, and chats or batches marked unattended) need a snapshot now; turns you queued yourself run as before.
+- Keyboard triage: `]` and `[` move to the next and previous chat, `W` jumps to the next chat waiting on you, and `?` opens a cheat sheet listing every shortcut. These keys do nothing while you are typing in a box or the terminal.
+- Each chat now keeps its own half-written message. Switching chats or reloading the page no longer loses it or sends it to the wrong chat, and it is cleared when you send or delete the chat. Drafts are kept only in this browser.
+- The chat list (`state.json`) now has rolling backups in the data folder. If the file cannot be read, it is kept aside untouched, your chats are recovered from the newest good backup and a notice tells you. Settings, Server lists the backups and restores one, backing up the current list first.
+
+### Fixed
+- Later steps of a scheduled playbook, and pull request auto-fix turns, now run with the unattended safety rules (deny list, protected paths, approval timeout), and auto-fix marks review comments and CI logs as untrusted text with secrets redacted.
+- A turn refused for lack of a snapshot now counts as stopped: queued steps pause, checks and the next chat do not start, and a batch chat is marked failed. Work held for a worktree setup keeps its batch tag.
+- Schedules and batches that use a repository playbook now keep the steps as they were when you saved them, so a later edit to the file cannot change an unattended run.
+- Each chat’s pull request now has an Automatic fixes choice and a Resume button, so fixes paused by Stop everything can be turned back on.
+- A message that fails to send goes back to the chat it was written in, not whichever chat you moved to; the chat list backup restore refuses while a chat is still working; and an unreadable `state.json` that cannot be moved aside is copied, or left untouched, rather than overwritten.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

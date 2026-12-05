@@ -103,11 +103,16 @@ terminal.onEvent((ev) => {
   }
 });
 spend.onEvent((ev) => broadcast('budget', ev));
-schedule.start({ send: (id, text, opts) => runner.send(id, text, opts), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
+spend.onEvent((ev) => {
+  if (ev.type !== 'forecast') return;
+  const usd = (n) => `$${n.toFixed(2)}`;
+  alerts.notify({ key: 'spend-forecast', kind: 'budget', problem: true, title: 'Spend is on pace to pass your daily budget', text: `Today’s estimated spend is ${usd(ev.spent)} and the pace points to about ${usd(ev.projected)} by midnight, against a budget of ${usd(ev.budget)}.` });
+});
+schedule.start({ send: (id, text, opts) => runner.send(id, text, opts), playbook: (s, ref, task, opts) => runPlaybookOn(s, ref, task, (t) => runner.send(s.id, t, opts), opts), isRunning: runner.isRunning, changed: (s) => broadcast('session', s) });
 const changed = (s) => broadcast('session', s);
 setup.init({ send: (id, text, opts) => runner.send(id, text, opts), changed });
 checks.init({ send: (id, text) => runner.send(id, text), changed, done: (s) => followups.checksDone(s) });
-followups.init({ send: (id, text) => runner.send(id, text), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s), step: playbookStep });
+followups.init({ send: (id, text, o) => runner.send(id, text, { auto: 'queued', unattended: !!(o && o.unattended) }), changed, isRunning: (id) => runner.isRunning(id), checksGate: (s) => checks.gate(s), checksRunning: (id) => checks.isRunning(id), runChecks: (s) => checks.request(s), step: playbookStep });
 // The steps a playbook runs itself: the second look (stops on blocking problems) and a draft
 // pull request (titled and described by the model, as the Pull request button does).
 async function playbookStep(s, kind) {
@@ -142,12 +147,24 @@ alerts.init({ port: PORT, host: HOST });
 // A new chat's first message: worktree setup first (messages wait for it), then the turn.
 // Look up the worktree's setup recipe first: with one, setup starts and holds the message;
 // without, the message goes straight to Claude (no "waiting for setup" note).
-async function startChat(s, text) {
+// With ref ({ id }), text is the task for that playbook: its first step goes out now and the
+// rest wait in the follow-up queue.
+async function startChat(s, text, ref) {
   if (s.worktree && !s.worktree.removed) {
     const recipe = await setup.recipeOf(s.worktree).catch(() => null);
     if (setup.needed(recipe)) setup.start(s);
   }
-  return runner.send(s.id, text);
+  const go = (t) => runner.send(s.id, t, { auto: 'batch' });
+  return ref ? runPlaybookOn(s, ref, text, go, { unattended: !!s.unattended }) : go(text);
+}
+// Resolve a playbook (yours or the repository's), send its first step with `send`, then queue
+// the rest. Nothing is queued when the first step cannot be sent.
+async function runPlaybookOn(s, ref, task, send, opts = {}) {
+  const book = await playbooks.fromRef(ref, s.cwd);
+  const steps = playbooks.prepare(s, book, task);
+  const r = await send(steps[0].text);
+  playbooks.add(s, book, steps.slice(1), { nudge: false, unattended: !!opts.unattended });
+  return r;
 }
 batch.init({ start: startChat, changed });
 waitfor.init({
@@ -171,7 +188,7 @@ runner.onTurnEnd(async (s, info) => {
     await followups.turnEnded(s, info);
   }
 });
-runner.onTurnEnd((s) => batch.turnEnded(s));
+runner.onTurnEnd((s, info) => batch.turnEnded(s, info));
 runner.onTurnEnd((s, info) => waitfor.turnEnded(s, info));
 // A split's turn ended: check the files are as they were, with nothing left over.
 runner.onTurnEnd(async (s) => {
@@ -206,7 +223,7 @@ runner.onTurnEnd(async (s, info) => {
     changed(s);
   }
 });
-prlib.start({ changed });
+prlib.start({ changed, send: (id, text, opts) => runner.send(id, text, opts), isRunning: (id) => runner.isRunning(id) });
 insights.onChange((s) => broadcast('session', s));
 suggest.onChange((s) => broadcast('session', s));
 
@@ -387,6 +404,9 @@ async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // drop "api"
   const method = req.method;
 
+  if (parts[0] === 'search' && parts.length === 1 && method === 'GET') {
+    return json(res, 200, require('./lib/search').search(store.sessions(), url.searchParams.get('q') || '', { limit: url.searchParams.get('limit'), archived: url.searchParams.get('archived') !== '0' }));
+  }
   if (parts[0] === 'auth' && method === 'GET') return json(res, 200, { enabled: auth.enabled(), loggedIn: auth.enabled() && auth.isLoggedIn(req) });
   if (parts[0] === 'login' && method === 'POST') {
     const ip = req.socket.remoteAddress || '?';
@@ -425,6 +445,8 @@ async function api(req, res, url) {
       const wasDemo = config.get('demo');
       try {
         config.update(body);
+        // Turning automatic PR fixes back on lifts a pause left by Stop everything.
+        if (body.prAutoFix === true) for (const x of store.sessions()) if (x.pr && x.pr.auto && x.pr.auto.paused) x.pr.auto = { ...x.pr.auto, paused: null };
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
@@ -509,6 +531,24 @@ async function api(req, res, url) {
     } else if (!local && isHttps(req) && !proxyUrl) note = `The preview opens on port ${previewStarted} over plain HTTP. Behind an HTTPS proxy, forward a second address to that port and set IDE_PREVIEW_URL.`;
     return json(res, 200, { direct: !proxied, proxyPort: proxied && !proxyUrl ? previewStarted : null, proxyUrl, note });
   }
+  if (parts[0] === 'state-backups') {
+    // Rolling backups of state.json: list them, make one, restore one, dismiss the recovery notice.
+    if (method === 'GET') return json(res, 200, store.backups());
+    const body = await readBody(req, 5_000);
+    try {
+      if (body.action === 'backup') return json(res, 200, { name: store.backupNow(), ...store.backups() });
+      if (body.action === 'restore') {
+        // Modules keep the chat objects they were given, so nothing may be mid-run when they are replaced.
+        const busy = store.sessions().find((s) => runner.isRunning(s.id) || checks.isRunning(s.id) || setup.isRunning(s) || (Array.isArray(s.setupQueue) && s.setupQueue.length));
+        if (runner.runningIds().length || busy) return json(res, 409, { error: 'A chat is still working (a turn, its checks or its worktree setup). Stop it or wait for it to finish, then restore.' });
+      }
+      if (body.action === 'restore') return json(res, 200, { ...store.restore(String(body.name || '')), ...store.backups() });
+      if (body.action === 'dismiss') return store.dismissNotice(), json(res, 200, store.backups());
+    } catch (e) {
+      return json(res, 400, { error: e.message });
+    }
+    return json(res, 400, { error: 'Unknown action' });
+  }
   if (parts[0] === 'push') {
     // Web Push: the phone app subscribes; alerts reach it even with the page closed.
     if (method === 'GET') return json(res, 200, { publicKey: webpush.publicKey(), subs: webpush.list() });
@@ -523,7 +563,10 @@ async function api(req, res, url) {
     return json(res, 400, { error: 'Unknown action' });
   }
   if (parts[0] === 'playbooks') {
-    if (method === 'GET') return json(res, 200, { playbooks: playbooks.all() });
+    if (method === 'GET') {
+      const cwd = String(url.searchParams.get('cwd') || '');
+      return json(res, 200, cwd && fs.existsSync(cwd) ? await playbooks.forCwd(cwd) : { playbooks: playbooks.all(), problems: [] });
+    }
     try {
       if (method === 'POST' && !parts[1]) return json(res, 200, { playbook: playbooks.save(await readBody(req, 200_000)) });
       if (method === 'DELETE' && parts[1]) return playbooks.remove(parts[1]), json(res, 200, { ok: true });
@@ -900,7 +943,7 @@ async function api(req, res, url) {
     let book = null;
     if (playbook) {
       try {
-        book = playbooks.get(String(playbook.id || ''));
+        book = await playbooks.resolve(playbook.id, body.cwd || config.get('defaultCwd') || process.cwd());
         playbooks.expand(book, playbook.task);
       } catch (e) {
         return json(res, e.status || 400, { error: e.message });
@@ -982,6 +1025,11 @@ async function api(req, res, url) {
     if (method === 'POST' && action === 'schedule') {
       const body = await readBody(req, 100_000);
       try {
+        if (body.playbook && !body.remove) {
+          const book = await playbooks.resolve(body.playbook.id, s.cwd);
+          playbooks.expand(book, body.text);
+          body.playbook = playbooks.pin(book); // a repository playbook is run as approved now
+        }
         schedule.set(s, body);
       } catch (e) {
         return json(res, 400, { error: e.message });
@@ -1033,6 +1081,16 @@ async function api(req, res, url) {
     if (method === 'GET' && action === 'rewind-preview') {
       try {
         return json(res, 200, await runner.rewindPreview(s.id, String(url.searchParams.get('itemId') || '')));
+      } catch (e) {
+        return json(res, 409, { error: e.message });
+      }
+    }
+    if (method === 'POST' && action === 'protected-restore') {
+      const body = await readBody(req);
+      try {
+        const r = await runner.restoreProtected(s.id, String(body.itemId || ''), { undo: !!body.undo });
+        broadcast('session', s);
+        return json(res, 200, r);
       } catch (e) {
         return json(res, 409, { error: e.message });
       }
@@ -1154,7 +1212,7 @@ async function api(req, res, url) {
           return json(res, 202, { ok: true, model: config.get('insightsModel') });
         }
         else if (action === 'patch') {
-          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd', 'tags', 'archived', 'snoozedUntil', 'unattended'];
+          const allowed = ['title', 'pinned', 'icon', 'status', 'cwd', 'tags', 'archived', 'snoozedUntil', 'unattended', 'prAutoFix'];
           const patch = Object.fromEntries(Object.entries(body).filter(([k]) => allowed.includes(k)));
           if ('snoozedUntil' in patch) {
             const t = Number(patch.snoozedUntil);
@@ -1162,6 +1220,10 @@ async function api(req, res, url) {
             patch.snoozedUntil = patch.snoozedUntil === null ? null : t;
           }
           if ('unattended' in patch) patch.unattended = !!patch.unattended;
+          if ('prAutoFix' in patch) {
+            patch.prAutoFix = patch.prAutoFix === null ? null : !!patch.prAutoFix;
+            if (patch.prAutoFix !== false && s.pr && s.pr.auto) s.pr.auto = { ...s.pr.auto, paused: null, capNoted: false, attempts: 0 }; // turning it on again starts afresh
+          }
           if (patch.status === 'closed') patch.closedAt = Date.now();
           if ('tags' in patch) {
             if (!Array.isArray(patch.tags)) return json(res, 400, { error: 'Tags must be a list' });
@@ -1376,6 +1438,7 @@ async function stopEverything({ clearGrants = false } = {}) {
     }
   }
   store.save();
+  for (const s of store.sessions()) if (s.pr && s.pr.url) s.pr.auto = { ...s.pr.auto, paused: note }; // no automatic PR fixes until it is turned on again
   const ids = runner.stopAll({ note });
   const stopped = ids.map((id) => store.get(id)).filter(Boolean).map((s) => ({ id: s.id, number: s.number, title: s.title }));
   const other = [];
@@ -1437,6 +1500,17 @@ async function launchBatch(res, body) {
   const model = String(body.model || '').trim();
   if (model && !/^[\w.\-\[\]]{1,80}$/.test(model)) return json(res, 400, { error: 'That does not look like a model name' });
   const prefix = String(body.prefix || '').trim().slice(0, 20_000);
+  // A playbook runs for every task, which becomes its {task}.
+  let bookRef = null;
+  if (body.playbook && body.playbook.id) {
+    try {
+      const book = await playbooks.resolve(body.playbook.id, cwd);
+      for (const t of tasks) playbooks.expand(book, prefix ? `${prefix}\n\n${t}` : t);
+      bookRef = playbooks.pin(book);
+    } catch (e) {
+      return json(res, e.status || 400, { error: e.message });
+    }
+  }
   if (body.worktree && !(await gitlib.git(cwd, ['rev-parse', '--show-toplevel']))) return json(res, 400, { error: 'Worktrees need a git repository' });
   let persona;
   try {
@@ -1459,7 +1533,7 @@ async function launchBatch(res, body) {
       }
       s.prefs = { ...(body.mode ? { mode: body.mode } : {}), ...(model ? { model } : {}), ...persona };
       if (body.unattended) s.unattended = true;
-      s.batch = { group, index: i, state: 'queued', text: prefix ? `${prefix}\n\n${task}` : task, concurrency: conc, total: tasks.length };
+      s.batch = { group, index: i, state: 'queued', text: prefix ? `${prefix}\n\n${task}` : task, concurrency: conc, total: tasks.length, ...(bookRef ? { playbook: bookRef } : {}) };
     }
     store.save();
   } catch (e) {
@@ -1515,7 +1589,7 @@ async function startIssues(res, cwd, q) {
   const items = [];
   for (const n of numbers) {
     const i = await issues.view(cwd, n);
-    items.push({ text: issues.message(i, { prefix: q.prefix }), title: `#${i.number} ${i.title}`, issue: { number: i.number, url: i.url, title: i.title.slice(0, 200) } });
+    items.push({ text: issues.message(i, { prefix: q.prefix, bare: !!(q.playbook && q.playbook.id) }), title: `#${i.number} ${i.title}`, issue: { number: i.number, url: i.url, title: i.title.slice(0, 200) } });
   }
   return launchBatch(res, { ...q, cwd, items, prefix: '' });
 }
@@ -1811,7 +1885,7 @@ async function sessionAction(s, action, body) {
     if (a !== 'run') throw new Error('Unknown playbook action');
     if (s.waitFor) throw new Error('This chat has not started yet');
     if (budgetRefusal()) throw new Error(budgetRefusal());
-    const book = playbooks.get(String(body.id || ''));
+    const book = await playbooks.resolve(body.id, s.cwd);
     // A working chat (or one with a queue) gets every step queued; an idle one starts now.
     const idle = !runner.isRunning(s.id) && s.status !== 'working' && !s.needsApproval && !followups.list(s).length;
     if (!idle) return playbooks.queue(s, book, body.task), { queued: true, steps: book.steps.length };

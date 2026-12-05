@@ -208,7 +208,8 @@
     <form method="dialog" id="schedForm" onsubmit="return false">
       <h3 id="schedTitle">Schedule</h3>
       <p class="muted">Sends this message to the chat on a schedule, as if you typed it. A run is skipped when the chat is busy or waiting on an approval.</p>
-      <label>Message <textarea id="schedText" rows="4" placeholder="Check CI on main and fix anything failing"></textarea></label>
+      <label>Playbook <select id="schedPlaybook"><option value="">None: send one message</option></select></label>
+      <label><span id="schedTextLabel">Message</span> <textarea id="schedText" rows="4" placeholder="Check CI on main and fix anything failing"></textarea></label>
       <div class="sched-row">
         <label>Every <select id="schedEvery"><option value="hourly">Hour</option><option value="daily">Day</option><option value="weekdays">Weekday</option><option value="weekly">Week</option></select></label>
         <label id="schedDayRow">On <select id="schedDay"><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="0">Sunday</option></select></label>
@@ -281,6 +282,14 @@
     </div>
   </div>
 
+  <dialog id="searchDialog" class="search-dlg">
+    <div class="dlg-head"><h3>Search all chat history</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <input id="searchInput" placeholder="Search what you and Claude said, tool output and notes" autocomplete="off" spellcheck="false" aria-label="Search all chat history">
+    <label class="check muted"><input type="checkbox" id="searchArchived" checked> Include archived chats</label>
+    <div class="pal-list" id="searchList" role="listbox"><div class="pal-empty">Type to search every chat, archived ones too.</div></div>
+    <div class="pal-foot">↑↓ to move · ⏎ to jump to the message · esc to close</div>
+  </dialog>
+
   <dialog id="browseDialog" class="browse-dlg">
     <div class="dlg-head"><h3>Choose a folder</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
     <div class="browse-path"><button type="button" class="wt-btn" id="browseUp" title="Up one folder">↑</button><code id="browsePath"></code></div>
@@ -293,6 +302,12 @@
     <div class="dlg-head"><h3>Setup check</h3><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
     <div id="doctorBody"><p class="muted">Checking…</p></div>
     <menu><button type="button" id="doctorDemo" hidden>Try the demo instead</button><span class="spacer"></span><button type="button" id="doctorAgain">Check again</button><button type="button" class="btn-primary" data-close-dialog>Done</button></menu>
+  </dialog>
+
+  <dialog id="keysDialog">
+    <div class="dlg-head"><h3>Keyboard shortcuts</h3><span class="spacer"></span><button class="icon-btn" data-close-dialog title="Close">✕</button></div>
+    <div id="keysBody"></div>
+    <p class="muted">Plain keys do nothing while you are typing in a box or the terminal.</p>
   </dialog>
 
   <dialog id="triageDialog" class="wide triage-dlg">
@@ -310,6 +325,7 @@
       <label>Mode <select id="batchMode"><option value="">Default</option><option value="default">Ask every time</option><option value="acceptEdits">Accept edits</option><option value="plan">Plan first</option><option value="dontAsk">Don’t ask</option></select></label>
       <label>Model <input id="batchModel" placeholder="default"></label>
     </div>
+    <label>Playbook for each task <select id="batchPlaybook"><option value="">None: each task is one message</option></select> <span class="hint">each task becomes the playbook’s task</span></label>
     <label>Put before every task (optional) <textarea id="batchPrefix" rows="2" placeholder="Work on a new branch, keep the change small, run the tests before you finish."></textarea></label>
     <label>Instructions for every chat (optional; added to Claude’s system prompt) <textarea id="batchInstr" rows="2" placeholder="Follow the repository’s CONTRIBUTING.md. Never change public APIs."></textarea></label>
     <label class="check"><input type="checkbox" id="batchWorktree" checked> Each in its own git worktree</label>
@@ -383,6 +399,7 @@
       <label>&nbsp;<button type="button" class="wt-btn" id="isSearch">Search</button></label>
     </div>
     <div class="is-list" id="isList"></div>
+    <label>Playbook for each issue <select id="isPlaybook"><option value="">None: one message per issue</option></select></label>
     <label>Put before every issue (optional) <textarea id="isPrefix" rows="2" placeholder="Keep the change small."></textarea></label>
     <label>Instructions for every chat (optional) <textarea id="isInstr" rows="2"></textarea></label>
     <div class="batch-grid">
@@ -467,12 +484,16 @@
     <menu><span class="spacer"></span><button type="button" data-close-dialog>Close</button><button type="button" class="btn-primary" id="shGo">Create link</button></menu>
   </dialog>
 
+  <script src="drafts.js"></script>
   <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="features2.js"></script>
   <script src="features3.js"></script>
   <script src="features4.js"></script>
+  <script src="viewed.js"></script>
   <script src="features5.js"></script>
   <script src="settings.js"></script>
+  <script src="shortcuts.js"></script>
+  <script src="search.js"></script>
 </body>
 </html>

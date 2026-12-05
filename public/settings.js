@@ -30,6 +30,7 @@
       toast(e.message);
       return closeSettings();
     }
+    await loadBackups();
     S.remount = S.group === 'account' ? 'spend' : S.group;
     renderSettings();
     if (S.group === 'account') loadAccount();
@@ -69,7 +70,7 @@
       if (S.group === 'account') html += accountHtml() + '<div data-mount="spend"></div>';
       if (S.group === 'ccfiles') html += '<div data-mount="ccfiles"></div>';
       html += S.data.settings.filter((d) => d.group === S.group).map(row).join('');
-      if (S.group === 'server') html += dataActionsHtml();
+      if (S.group === 'server') html += dataActionsHtml() + backupsHtml();
       if (S.group === 'alerts') html += '<div class="set-row" id="pushRow"></div>';
       if (S.group === 'alerts') html += `<div class="set-row"><div class="set-label"><label>Test</label><p>Send a sample alert to the address above, to check it arrives.</p></div><div class="set-control"><button class="set-btn" data-test-alert>Send a test alert</button></div></div>`;
     }
@@ -236,6 +237,34 @@
         <div class="set-control"><button class="set-btn danger" data-remove-demo ${demo ? '' : 'disabled'}>Remove demo chats</button></div></div>`;
   }
 
+  /* ---------- state.json backups ---------- */
+  async function loadBackups() {
+    try {
+      S.backups = await api('state-backups');
+    } catch {
+      S.backups = null;
+    }
+  }
+  function backupsHtml() {
+    const b = S.backups;
+    if (!b) return '';
+    const when = (t) => new Date(t).toLocaleString();
+    const kb = (n) => `${Math.max(1, Math.round(n / 1024))} KB`;
+    const rows = b.backups
+      .map((x) => `<li>${esc(when(x.mtime))} · ${x.sessions === null ? 'unreadable' : `${x.sessions} chat${x.sessions === 1 ? '' : 's'}`} · ${esc(kb(x.size))} <button class="set-btn" data-restore-backup="${esc(x.name)}" ${x.sessions === null ? 'disabled' : ''}>Restore</button></li>`)
+      .join('');
+    const kept = b.quarantined.length
+      ? `<p class="muted">Unreadable state files kept aside in the data folder: ${b.quarantined.map((x) => esc(x.name)).join(', ')}.</p>`
+      : '';
+    const note = b.notice
+      ? `<div class="set-intro" role="alert"><b>Recovered on start-up.</b> ${esc(b.notice.message)} <button class="set-btn" data-dismiss-backup-notice>Dismiss</button></div>`
+      : '';
+    return `<h3 class="set-sub">Backups</h3>${note}
+      <div class="set-row"><div class="set-label"><label>Chat list backups</label><p>The IDE keeps up to ${b.keep} rolling copies of your chats (state.json) in the data folder. Restoring one backs up the current list first, so you can restore that copy to undo it.</p></div>
+        <div class="set-control"><button class="set-btn" data-backup-now>Back up now</button></div></div>
+      ${rows ? `<ul class="sched-list">${rows}</ul>` : '<p class="muted">No backups yet.</p>'}${kept}`;
+  }
+
   /* ---------- saving ---------- */
   async function save(key, value) {
     const d = S.data.settings.find((x) => x.key === key);
@@ -378,6 +407,35 @@
       closeSettings();
       return open(t.dataset.openSession);
     }
+    if (t.matches('[data-backup-now]')) {
+      try {
+        S.backups = await api('state-backups', { body: { action: 'backup' } });
+        toast('Backup made');
+      } catch (err) {
+        toast(err.message);
+      }
+      return renderSettings();
+    }
+    if (t.matches('[data-dismiss-backup-notice]')) {
+      try {
+        S.backups = await api('state-backups', { body: { action: 'dismiss' } });
+      } catch (err) {
+        toast(err.message);
+      }
+      return renderSettings();
+    }
+    if (t.matches('[data-restore-backup]')) {
+      const name = t.dataset.restoreBackup;
+      if (!confirm('Restore your chats from this backup? Chats changed since then go back to how they were. The current list is backed up first.')) return;
+      try {
+        await api('state-backups', { body: { action: 'restore', name } });
+        toast('Restored. Reloading…');
+        setTimeout(() => location.reload(), 600);
+      } catch (err) {
+        toast(err.message);
+      }
+      return;
+    }
     if (t.matches('[data-test-cli]')) {
       const bin = $('f-claudeBin').value;
       t.disabled = true;
@@ -439,4 +497,9 @@
     },
     true
   );
+
+  // A chat list recovered from a backup at start-up is worth telling about once the page opens.
+  api('state-backups').then((b) => {
+    if (b.notice) toast(`${b.notice.message} See Settings, Server.`);
+  }).catch(() => {});
 })();

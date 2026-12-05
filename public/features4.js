@@ -380,6 +380,7 @@
     $('isError').textContent = '';
     f4.issues = { list: [], sel: new Set() };
     $('isList').innerHTML = '';
+    if (window.fillBookSelect) fillBookSelect('isPlaybook', $('isCwd').value.trim(), $('isPlaybook').value);
     $('issuesDialog').showModal();
     loadIssues();
   }
@@ -418,7 +419,7 @@
     $('isGo').disabled = true;
     try {
       const r = await api('issues/start', {
-        body: { cwd: $('isCwd').value.trim() || undefined, numbers: [...f4.issues.sel], worktree: $('isWorktree').checked, concurrency: Number($('isConc').value) || 2, prefix: $('isPrefix').value, instructions: $('isInstr').value || undefined, unattended: $('isUnattended').checked },
+        body: { cwd: $('isCwd').value.trim() || undefined, numbers: [...f4.issues.sel], worktree: $('isWorktree').checked, concurrency: Number($('isConc').value) || 2, prefix: $('isPrefix').value, playbook: $('isPlaybook').value ? { id: $('isPlaybook').value } : undefined, instructions: $('isInstr').value || undefined, unattended: $('isUnattended').checked },
       });
       $('issuesDialog').close();
       toast(`Started ${pl(r.ids.length, 'chat')} from issues`);

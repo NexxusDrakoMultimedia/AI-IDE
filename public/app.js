@@ -288,19 +288,21 @@ function item(t, i) {
     case 'approval':
       return approvalCard(t);
     case 'assistant':
-      return `<div class="t-assistant${t.live ? ' live' : ''}">${md(t.text)}${t.live ? '<span class="cursor"></span>' : ''}</div>`;
+      return `<div class="t-assistant${t.live ? ' live' : ''}" id="t${i}">${md(t.text)}${t.live ? '<span class="cursor"></span>' : ''}</div>`;
     case 'steps':
-      return `<details class="t-steps" ${t.live ? 'open' : ''}><summary><span class="chev">⌄</span><span class="ok">${t.live ? '…' : '✓'}</span>${t.items.length} step${t.items.length === 1 ? '' : 's'} · ${esc(t.label)} · ${clock(t.at)}</summary><ul>${t.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
+      return `<details class="t-steps" id="t${i}" ${t.live ? 'open' : ''}><summary><span class="chev">⌄</span><span class="ok">${t.live ? '…' : '✓'}</span>${t.items.length} step${t.items.length === 1 ? '' : 's'} · ${esc(t.label)} · ${clock(t.at)}</summary><ul>${t.items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>`;
     case 'hooks':
       return `<details class="t-steps"><summary><span class="chev">⌄</span><span class="ok">✓</span>${t.count} hook${t.count === 1 ? '' : 's'} · ${esc(t.names.join(', '))}${t.at ? ' · ' + clock(t.at) : ''}</summary><ul><li>Show ${t.count} hooks</li>${t.names.map((n) => `<li>${esc(n)}</li>`).join('')}</ul></details>`;
     case 'diff': {
       const lines = t.lines.map((l) => `<span class="${l.sign === '+' ? 'add' : 'del'}">${l.sign}  ${esc(l.text)}</span>`).join('');
-      return `<div class="t-diff"><span class="file">Changed <a href="#" data-file="${esc(t.file)}" title="Open in the file viewer">${esc(t.file)}</a> ⧉</span>${secretBadge(t)}<pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
+      return `<div class="t-diff" id="t${i}"><span class="file">Changed <a href="#" data-file="${esc(t.file)}" title="Open in the file viewer">${esc(t.file)}</a> ⧉</span>${secretBadge(t)}<pre>${lines}</pre>${t.hooks ? `<div class="more">Show ${t.hooks} hooks</div>` : ''}</div>`;
     }
     case 'warning':
       return `<div class="t-warning"><b>⚠ ${esc(t.title)}</b>${t.sub ? `<div>${esc(t.sub)}</div>` : ''}${/was not found|Could not start/.test(t.sub || '') ? '<button class="mini-btn" data-doctor>Run the setup check</button>' : ''}</div>`;
+    case 'protected':
+      return `<div class="t-warning" data-protected="${esc(t.id)}"><b>⚠ ${esc(t.title)}</b><div>${esc(t.sub || '')}${t.more > 0 ? esc(` and ${t.more} more`) : ''}</div><button class="mini-btn" data-protected-act="${t.state === 'restored' ? 'undo' : 'restore'}" data-protected-id="${esc(t.id)}">${t.state === 'restored' ? 'Restored. Undo' : 'Restore from before the turn'}</button></div>`;
     case 'note':
-      return `<div class="t-note">${esc(t.text)}</div>`;
+      return `<div class="t-note" id="t${i}">${esc(t.text)}</div>`;
     case 'thinking':
       return `<div class="t-thinking"><i></i>Thinking</div>`;
     case 'suggestion':
@@ -813,7 +815,18 @@ async function renderFiles(dir) {
 }
 
 /* ---------- actions ---------- */
+// Each chat keeps its own half-written message. The box shows the draft of
+// `ui.draftId`; when the active chat changes, the old draft is saved and the new one loaded.
+function syncDraft() {
+  const box = $('input');
+  if (ui.draftId === ui.active) return;
+  if (ui.draftId !== undefined && ui.draftId !== null) Drafts.set(ui.draftId, box.value);
+  ui.draftId = ui.active;
+  box.value = ui.active ? Drafts.get(ui.active) : '';
+  box.dispatchEvent(new Event('input')); // resize, and saves nothing new: same text
+}
 function render() {
+  syncDraft();
   renderList();
   renderTabs();
   renderChat();
@@ -863,9 +876,7 @@ async function send() {
     } catch (e) {
       if (e.code !== 'BUSY') {
         toast(e.message);
-        $('input').value = text;
-        ui.attachments = atts;
-        return renderAttachments();
+        return restoreFailed(s.id, text, atts);
       }
       // The turn is wrapping up: queue it, and send it now if the turn ended meanwhile.
       atts.forEach((a) => URL.revokeObjectURL(a.url));
@@ -892,14 +903,30 @@ async function send() {
     atts.forEach((a) => URL.revokeObjectURL(a.url));
   } catch (e) {
     toast(e.message);
-    $('input').value = text;
-    ui.attachments = atts;
-    renderAttachments();
+    restoreFailed(s.id, text, atts);
   }
+}
+// A message that did not send goes back to the chat it was written in. If you have moved to
+// another chat meanwhile, it becomes that chat's draft (ahead of anything already there), and
+// the box you are typing in is left alone.
+function restoreFailed(sid, text, atts) {
+  if (ui.active === sid) {
+    $('input').value = text;
+    saveDraft();
+    ui.attachments = atts;
+    return renderAttachments();
+  }
+  const kept = Drafts.get(sid);
+  Drafts.set(sid, kept ? `${text}\n\n${kept}` : text);
+  atts.forEach((a) => URL.revokeObjectURL(a.url));
+}
+function saveDraft() {
+  if (ui.draftId) Drafts.set(ui.draftId, $('input').value);
 }
 function clearComposer() {
   $('input').value = '';
   $('input').dispatchEvent(new Event('input'));
+  saveDraft();
   ui.attachments = [];
   renderAttachments();
 }
@@ -1352,6 +1379,7 @@ function connect() {
   es.addEventListener('budget', (e) => {
     const d = JSON.parse(e.data);
     refreshBudget();
+    if (d.type === 'forecast') return toast(`On pace for about ${usd(d.projected)} today, past your daily budget of ${usd(d.budget)}.`);
     const msg = `Today’s estimated spend (${usd(d.spent)}) passed your daily budget of ${usd(d.budget)}.${ui.settings.dailyBudgetStop ? ' New turns are paused until tomorrow or until you raise the budget.' : ''}`;
     toast(msg);
     try {
@@ -1364,7 +1392,10 @@ function connect() {
     refreshRepos();
   });
   es.addEventListener('removed', (e) => {
-    ui.sessions.delete(JSON.parse(e.data).id);
+    const gone = JSON.parse(e.data).id;
+    ui.sessions.delete(gone);
+    Drafts.remove(gone);
+    if (ui.draftId === gone) ui.draftId = null; // do not write the box back under a deleted chat
     render();
     if (term.open) loadTerm();
   });
@@ -1408,7 +1439,9 @@ async function init() {
   ui.active = saved ? saved.active : st.activeTab;
   if (!ui.sessions.has(ui.active)) ui.active = ui.openTabs[0] || null;
   ui.stick = true;
+  Drafts.prune(new Set(ui.sessions.keys()));
   bind();
+  $('input').addEventListener('input', saveDraft);
   render();
   connect();
   refreshRepos();

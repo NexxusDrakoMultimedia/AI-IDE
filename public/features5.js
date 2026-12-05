@@ -126,6 +126,22 @@
     const rest = notes.filter((n) => !shown.has(n.id));
     const fh = $('reviewBody').querySelector('.rv-fh');
     if (fh && rest.length) fh.insertAdjacentHTML('afterend', `<div class="dn-rest">${rest.map(noteBox).join('')}</div>`);
+    // Viewed marks: a tick per file, a count, and next-unviewed (button or N key).
+    const marks = viewedMarks(s.id);
+    $('reviewBody').querySelectorAll('[data-rv-file]').forEach((el) => {
+      const x = d.files.find((y) => y.path === el.dataset.rvFile);
+      if (x && V.isViewed(marks, x)) {
+        el.classList.add('rv-viewed');
+        el.querySelector('.rv-name').insertAdjacentHTML('afterbegin', '<span title="Viewed">✓ </span>');
+      }
+    });
+    if (fh) {
+      const on = V.isViewed(marks, f);
+      fh.querySelector('[data-rv-open]')?.insertAdjacentHTML('beforebegin', `<button class="wt-btn" data-rv-viewed aria-pressed="${on}" title="Mark this file as viewed (V)">${on ? '✓ Viewed' : 'Mark viewed'}</button>`);
+    }
+    const nViewed = V.count(marks, d.files);
+    $('reviewHead').querySelector('.rv-vc')?.remove();
+    $('reviewHead').insertAdjacentHTML('beforeend', `<span class="rv-vc"><span class="muted">${nViewed} of ${d.files.length} viewed</span> <button class="wt-btn" data-rv-next title="Go to the next unviewed file (N)" ${nViewed >= d.files.length ? 'disabled' : ''}>Next unviewed</button></span>`);
     const all = s.diffNotes || [];
     let bar = $('reviewHead').querySelector('.dn-bar');
     if (!bar) {
@@ -136,6 +152,29 @@
       ? `💬 ${pl(all.length, 'comment')} <button class="wt-btn btn-primary" data-dn-send>${s.status === 'working' ? 'Queue for after this turn' : 'Send to Claude'}</button><button class="wt-btn" data-dn-clear>Clear</button>`
       : '<span class="muted">Click a line to comment on it</span>';
   };
+  const V = window.Viewed;
+  const viewedMarks = (id) => V.load(localStorage, id);
+  function currentFile() {
+    return rv.data && rv.data.files.find((x) => x.path === rv.file) || (rv.data && rv.data.files[0]);
+  }
+  function toggleViewed() {
+    const s = ui.sessions.get(rv.session);
+    const f = currentFile();
+    if (!s || !f) return;
+    const marks = V.toggle(viewedMarks(s.id), f);
+    V.save(localStorage, s.id, V.prune(marks, rv.data.files));
+    renderReview();
+  }
+  function nextUnviewed() {
+    const s = ui.sessions.get(rv.session);
+    const f = currentFile();
+    if (!s || !f) return;
+    const p = V.nextUnviewed(viewedMarks(s.id), rv.data.files, f.path);
+    if (!p) return toast('Every file is viewed');
+    rv.file = p;
+    renderReview();
+    $('reviewBody').querySelector('.rv-file.sel')?.scrollIntoView({ block: 'nearest' });
+  }
   const noteBox = (n) => `<span class="dn" data-dn-id="${esc(n.id)}"><b>💬 ${n.line ? `${n.side === 'old' ? 'removed ' : ''}line ${n.line}` : 'file'}</b> ${esc(n.text)}<button class="icon-btn" data-dn-edit="${esc(n.id)}" title="Edit">✎</button><button class="icon-btn" data-dn-rm="${esc(n.id)}" title="Remove">✕</button></span>`;
   function commentForm(sp) {
     $('reviewBody').querySelectorAll('.dn-form').forEach((x) => x.remove());
@@ -269,9 +308,24 @@
   const KIND = { message: 'Message to Claude', review: 'Second look (stops on blocking problems)', pr: 'Open a draft pull request' };
   const WHEN = { turn: 'after the turn before it', checks: 'after the checks pass', you: 'when you resume' };
   async function loadBooks() {
-    f5.books = (await api('playbooks')).playbooks;
+    const s = active();
+    const cwd = live(s) ? (s.worktree ? s.worktree.base || s.worktree.baseCwd : s.cwd) : '';
+    f5.books = (await api(`playbooks${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`)).playbooks;
     return f5.books;
   }
+  // Fill a playbook picker (schedule, batch and issue dialogs) with yours and the folder's own
+  // (.ai-ide/playbooks). Names are escaped; a failed lookup leaves just "none".
+  window.fillBookSelect = async function (selId, cwd, current) {
+    const sel = $(selId);
+    const none = sel.options[0] ? sel.options[0].outerHTML : '<option value="">None</option>';
+    sel.innerHTML = none;
+    try {
+      const r = await api(`playbooks${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`);
+      sel.innerHTML = none + r.playbooks.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}${b.builtIn ? ' (built in)' : b.repo ? ' (this repository)' : ''}</option>`).join('');
+      if (current && r.playbooks.some((b) => b.id === current)) sel.value = current;
+      else if (current) sel.insertAdjacentHTML('beforeend', `<option value="${esc(current)}" selected>${esc(current)} (not found)</option>`);
+    } catch {}
+  };
   async function openPlaybooks(mode = 'run') {
     $('pbError').textContent = '';
     f5.editing = null;
@@ -291,7 +345,7 @@
     const sel = pick || $('pbSel').value;
     // While editing, the picker and its buttons would throw the edit away.
     for (const id of ['pbSel', 'pbEditBtn', 'pbNew', 'pbDelete']) if ($(id)) $(id).disabled = !!editId;
-    $('pbSel').innerHTML = f5.books.map((b) => `<option value="${esc(b.id)}" ${b.id === (editId && editId !== 'new' ? editId : sel) ? 'selected' : ''}>${esc(b.name)}${b.builtIn ? ' (built in)' : ''}</option>`).join('');
+    $('pbSel').innerHTML = f5.books.map((b) => `<option value="${esc(b.id)}" ${b.id === (editId && editId !== 'new' ? editId : sel) ? 'selected' : ''}>${esc(b.name)}${b.builtIn ? ' (built in)' : b.repo ? ' (this repository)' : ''}</option>`).join('');
     const b = f5.books.find((x) => x.id === $('pbSel').value) || f5.books[0];
     if (editId) {
       const src = editId === 'new' ? { name: '', steps: [{ kind: 'message', when: 'turn', text: '{task}' }] } : f5.books.find((x) => x.id === editId);
@@ -732,6 +786,7 @@
     $('compareDialog').addEventListener('close', () => clearTimeout(f5.judgeTimer));
     // Review dialog: comments.
     $('reviewBody').addEventListener('click', (e) => {
+      if (e.target.closest('[data-rv-viewed]')) return toggleViewed();
       const s = ui.sessions.get(rv.session);
       if (!live(s)) return;
       if (e.target.closest('[data-dn-save]')) return saveComment(e.target.closest('.dn-form'));
@@ -758,6 +813,15 @@
       const sp = e.target.closest('[data-dn]');
       if (sp && !window.getSelection().toString()) commentForm(sp);
     });
+    $('reviewDialog').addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || !rv.data) return;
+      if (e.target.closest('input, textarea, select, button, [contenteditable]')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'v') toggleViewed();
+      else if (k === 'n') nextUnviewed();
+      else return;
+      e.preventDefault();
+    });
     $('reviewBody').addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && e.target.closest('.dn-form')) {
         e.preventDefault();
@@ -770,6 +834,7 @@
       }
     });
     $('reviewHead').addEventListener('click', async (e) => {
+      if (e.target.closest('[data-rv-next]')) return nextUnviewed();
       const s = ui.sessions.get(rv.session);
       if (!s) return;
       if (e.target.closest('[data-dn-send]')) {

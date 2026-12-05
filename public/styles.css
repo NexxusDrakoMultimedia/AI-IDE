@@ -631,6 +631,8 @@ table.code .pr { color: #89ddff; }
 .rv-files { overflow: auto; border-right: 1px solid var(--line); padding-right: 6px; }
 .rv-file { display: flex; gap: 6px; align-items: center; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; }
 .rv-file.sel, .rv-file:hover { background: var(--line); }
+.rv-file.rv-viewed .rv-name { opacity: 0.7; }
+.rv-vc { display: inline-flex; gap: 6px; align-items: center; }
 .rv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .rv-st { font-family: var(--mono); font-size: 10px; width: 14px; text-align: center; border-radius: 3px; }
 .rv-added { color: var(--green); } .rv-deleted { color: var(--red); } .rv-renamed { color: var(--blue); } .rv-modified { color: var(--amber-dot); }
@@ -893,3 +895,18 @@ tr.rp-all td { font-weight: 600; }
 .push-sub { display: flex; gap: 8px; align-items: center; padding: 2px 0; }
 .push-sub .muted { flex: 1; }
 #rpDays { width: auto; flex: 0 0 auto; margin-left: 10px; }
+.keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 8px; }
+.keys-list dt { margin: 0; }
+.keys-list dd { margin: 0; }
+.keys-list kbd { border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; color: var(--text); }
+
+/* search all chat history */
+.search-dlg { width: min(720px, 94vw); }
+.search-dlg #searchInput { width: 100%; box-sizing: border-box; margin: 8px 0; }
+.search-dlg .pal-list { max-height: 55vh; overflow: auto; }
+.search-hit { display: block; }
+.search-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; }
+.search-meta span { color: var(--faint); white-space: nowrap; }
+.search-snip { font-size: 13px; color: var(--text); overflow-wrap: anywhere; margin-top: 2px; }
+.search-snip mark { background: transparent; color: var(--text); font-weight: 700; text-decoration: underline 2px var(--accent); }
+.hit-flash { outline: 2px solid var(--focus); outline-offset: 2px; }
