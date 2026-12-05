@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
 ### Added
 
 - Tamper-evident audit log and a device list: logins and failed logins, logouts, share links made or revoked, approvals decided (including from a notification link), settings changes (names only) and Stop everything are written to `audit.jsonl` in the data folder, each record hashed with the one before so any edit or removal is found. Settings, Server shows the recent events with a Verify button, and the devices that are signed in, each with a Revoke button. A login from an address that has not logged in before sends an alert. Passwords and tokens are never recorded.
@@ -137,6 +139,7 @@ The first release: a browser workspace for running many Claude Code chats at onc
 - A Host allowlist against DNS rebinding. Writes must be JSON from the IDE's own origin.
 - Approval links and share links are the only pages that work without logging in, and only a hash of each link's token is stored.
 
-[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/NexxusDrakoMultimedia/AI-IDE/releases/tag/v0.1.0
